@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '45';
+const UI_VER = '46';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -1147,6 +1147,7 @@ views.tools = async function () {
     '<div style="margin-top:14px"><button class="b soft full" id="cap">' + (canCapture ? 'Record from the old portal' : 'Needs the latest app install') + '</button></div>' +
     '<div style="margin-top:10px"><button class="b soft full" id="scan">Scan router pages</button></div><pre class="pv" id="scanout" hidden></pre><button class="b ghost sm2" id="scancp" hidden>Copy result</button></div>' +
     '<div class="sec">Collect router details</div><div class="card pad"><div class="sm">Reads the router\'s own pages for DHCP, DNS, WAN, guest Wi-Fi, port forwarding and more, and pulls out the request names they use. Takes about a minute. Copy the result and send it to me.</div><div style="margin-top:12px"><button class="b soft full" id="col">Collect</button></div><div class="sm" id="colst" style="margin-top:10px"></div><pre class="pv" id="colout" hidden></pre><button class="b ghost sm2" id="colcp" hidden>Copy result</button></div>' +
+    '<div class="sec">Router change log</div><div class="card pad"><div class="sm">Read-only. The router keeps its own list of every setting change and which device made it, plus reboots, resets and upgrades. This shows everything except the blocking entries, and it is copied for you.</div><div style="margin-top:12px"><button class="b full" id="chglog">Read the router change log</button></div><pre class="pv" id="chgout" hidden style="margin-top:12px"></pre></div>' +
     '<div class="sec">Router logs report</div><div class="card pad"><div class="sm">Reads the router\'s own log pages to see if they record devices joining or leaving. Copy the result and send it to me.</div><div style="margin-top:12px"><button class="b soft full" id="logcol">Collect router logs</button></div><pre class="pv" id="logout" hidden></pre><button class="b ghost sm2" id="logcp" hidden>Copy result</button></div>' +
     '<div class="sec">DNS report</div><div class="card pad"><div class="sm">Reads the DNS parts of the DHCP and WAN pages so I can build a DNS setting.</div><div style="margin-top:12px"><button class="b soft full" id="dnscol">Collect DNS details</button></div><pre class="pv" id="dnsout" hidden></pre><button class="b ghost sm2" id="dnscp" hidden>Copy result</button></div>' +
     '<div class="sec">Instant cut-off report</div><div class="card pad"><div class="sm">Reads the router\'s parental control, IP filter and related pages to find a way to cut a device off immediately. Copy the result and send it to me.</div><div style="margin-top:12px"><button class="b soft full" id="kcol">Collect</button></div><div class="sm" id="kst" style="margin-top:10px"></div><pre class="pv" id="kout" hidden></pre><button class="b ghost sm2" id="kcp" hidden>Copy result</button></div>' +
@@ -1284,6 +1285,19 @@ views.tools = async function () {
       rep += 'Test entries removed.\n';
     } catch (e) { rep += '\nStopped: ' + (e.message || e) + '\n'; }
     upd(); b.disabled = false; const cp = $('#wdcp'); cp.hidden = false; cp.onclick = () => copyText(rep);
+  };
+  $('#chglog').onclick = async () => {
+    const b = $('#chglog'), o = $('#chgout'); b.disabled = true; o.hidden = false; o.textContent = 'Reading…';
+    try {
+      const r = await api('GET', '/html/ssmp/userlog/normallogview.asp', BRH); const body = (r.body || '').replace(/&#40;/g, '(').replace(/&#41;/g, ')').replace(/&#58;/g, ':');
+      const lines = Array.from(new Set(body.split(/\r?\n/).map((x) => x.trim()).filter((x) => /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[/.test(x))));
+      const cfg = lines.filter((x) => /操作类型|OperType|Operation/i.test(x)); const mac = cfg.filter((x) => /MacFilter/i.test(x)); const rest = cfg.filter((x) => !/MacFilter/i.test(x));
+      const other = lines.filter((x) => !cfg.includes(x) && /reboot|restart|reset|restore|factory|upgrade|default|重启|复位|恢复|升级|出厂|断电|power/i.test(x));
+      const ips = {}; cfg.forEach((x) => { const m = /\((\d+\.\d+\.\d+\.\d+)\)/.exec(x); if (m) ips[m[1]] = (ips[m[1]] || 0) + 1; });
+      const t = 'UI ' + UI_VER + ' · ' + new Date().toString() + '\nLog lines: ' + lines.length + ' · setting changes: ' + cfg.length + ' (blocking: ' + mac.length + ') · from: ' + Object.keys(ips).map((k) => k + ' x' + ips[k]).join(', ') + '\n\n=== SETTING CHANGES EXCEPT BLOCKING ===\n' + (rest.join('\n') || '(none)') + '\n\n=== REBOOT / RESET / UPGRADE LINES ===\n' + (other.slice(0, 80).join('\n') || '(none)') + '\n\n=== FIRST 12 AND LAST 12 LOG LINES ===\n' + lines.slice(0, 12).concat(['...'], lines.slice(-12)).join('\n');
+      o.textContent = t; try { if (window.ONT && ONT.copy) ONT.copy(t); } catch (e) { /* ignore */ } toast('Copied. Paste it to me.', 5000);
+    } catch (e) { o.textContent = 'Error: ' + e.message; }
+    b.disabled = false;
   };
   $('#logcol').onclick = async () => {
     const b = $('#logcol'), out = $('#logout'); b.disabled = true; out.hidden = false; out.textContent = 'Reading…'; let rep = '';
