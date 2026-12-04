@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '57';
+const UI_VER = '58';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -625,7 +625,7 @@ async function ipCut(ip, log) {
     if (had.some((x) => (dir === 'Upstream') === /up/i.test(x.dir))) continue;
     const cur = await ipLoad(); const used = cur.rules.filter((x) => (dir === 'Upstream') === /up/i.test(x.dir)).map((x) => +x.prio); let pr = 1; while (used.includes(pr)) pr++;
     log('Adding ' + dir + ' Drop rule for ' + ip + ' (priority ' + pr + ')');
-    await postForm(IPF + 'add.cgi?x=InternetGatewayDevice.X_HW_Security.IpFilterIn&' + IPFR, ipRuleF(dir, ip, pr)); await sleep(1500);
+    await postForm(IPF + 'add.cgi?x=InternetGatewayDevice.X_HW_Security.IpFilterIn&' + IPFR, ipRuleF(dir, ip, pr)); log('Router replied: HTTP ' + (lastWrite ? lastWrite.status + ' ' + lastWrite.reply.slice(0, 160) : '?')); await sleep(1500);
     const after = await ipLoad(); const mine = after.rules.find((x) => ipMine(x, ip) && (dir === 'Upstream') === /up/i.test(x.dir) && !cur.rules.some((y) => y.domain === x.domain));
     if (mine) { added.push(mine); log(dir + ' rule saved: ' + mine.f.join(' | ').slice(0, 160)); } else log(dir + ' rule: the router did not take it. Reply: ' + (lastWrite ? lastWrite.reply : ''));
   }
@@ -1004,7 +1004,7 @@ views.blocktools = async function (alive) {
   const rows = (list, kind) => list.length ? list.map((x, i) => '<div class="row"><div class="grow"><div class="name">' + PV(nicks[x.mac] || x.mac) + '</div><div class="sm">' + PV(x.mac) + (timers[x.mac] ? ' · ' + left(timers[x.mac]) : '') + '</div></div><button class="b soft sm2" data-k="' + kind + '" data-u="' + i + '">Remove</button></div>').join('') : '<div class="empty">Nothing blocked</div>';
   $('#view').innerHTML =
     '<div class="card pad"><h2>Check blocking</h2><div class="sm">Checks that the filter is really on, switches it on if it isn\'t, and shows whether any blocked device is still on Wi-Fi.</div><div style="margin-top:12px"><button class="b full" id="chk2">Check and fix blocking</button></div><div style="margin-top:8px"><button class="b soft full" id="force">Force block (tries every fix)</button></div><div id="chkout" style="margin-top:12px" hidden></div></div>' +
-    '<div class="card pad"><h2>Try one method at a time</h2><div class="sm">Pick a device, apply one method, then test internet on that phone. The result lists what the router now holds.</div><select class="pv" id="mdev" style="width:100%;margin-top:10px"></select>' +
+    '<div class="card pad"><h2>Try one method at a time</h2><div class="sm">Pick a device that is NOT the phone you are holding, apply one method, then test internet on that other phone. The result lists what the router now holds. If something fails, the full detail is copied for you.</div><select class="pv" id="mdev" style="width:100%;margin-top:10px"></select>' +
     '<div style="margin-top:10px"><button class="b full" id="ma">A: Wi-Fi filter only</button></div><div style="margin-top:8px"><button class="b full" id="mb">B: Firewall cut, both directions</button></div><div style="margin-top:8px"><button class="b full" id="mc">A + B together</button></div><div style="margin-top:8px"><button class="b soft full" id="mu">Undo everything for this device</button></div><div class="sm" id="mout" style="margin-top:12px;white-space:pre-wrap"></div></div>' +
     '<div class="card pad"><h2>Cut internet by IP</h2><div class="sm">Second method. Uses the router firewall, so it works even when the Wi-Fi filter is ignored. The device stays connected but gets no internet. If your own phone loses internet because of it, the app undoes it by itself.</div><div style="margin-top:12px"><button class="b full" id="ipcut">Cut internet for blocked devices</button></div><div id="ipout" style="margin-top:12px" hidden></div><div id="iprules"></div></div>' +
     '<div class="card pad"><h2>Wi-Fi filter</h2>' + sw('wsw', modeOf(wst)) +
@@ -1125,7 +1125,7 @@ views.blocktools = async function (alive) {
       const w = await loadWBlocked(); const ip = await ipLoad(); const on = await assocMacs().catch(() => []);
       return 'Router now holds for ' + d.mac + ':\n- Wi-Fi filter: ' + (w.st.on ? 'on' : 'OFF') + ', this MAC listed: ' + (w.list.some((x) => x.mac === d.mac.toLowerCase()) ? 'yes' : 'no') + '\n- Firewall: ' + (ip.on ? 'on' : 'OFF') + ', rules for ' + (d.ip || '?') + ': ' + ip.rules.filter((x) => d.ip && ipMine(x, d.ip)).length + ' of 2\n- Still shown as connected to Wi-Fi: ' + (on.includes(d.mac.toLowerCase()) ? 'yes' : 'no') + '\nNow test internet on that phone (open a new web page, then YouTube).';
     };
-    const run = (id, fn) => { const b = $(id); if (b) b.onclick = async () => { const d = devs[+sel.value]; if (!d) return; b.disabled = true; const lg = []; out.textContent = 'Working…'; try { await fn(d, (t) => { lg.push(t); out.textContent = lg.join('\n'); }); out.textContent = lg.join('\n') + '\n\n' + await state(d); } catch (e) { out.textContent = lg.join('\n') + '\nError: ' + e.message; } b.disabled = false; }; };
+    const run = (id, fn) => { const b = $(id); if (b) b.onclick = async () => { const d = devs[+sel.value]; if (!d) return; b.disabled = true; const lg = []; out.textContent = 'Working…'; try { await fn(d, (t) => { lg.push(t); out.textContent = lg.join('\n'); }); out.textContent = lg.join('\n') + '\n\n' + await state(d); } catch (e) { const det = 'UI ' + UI_VER + ' · method test failed · ' + new Date().toString() + '\n' + lg.join('\n') + '\nError: ' + e.message + '\nLast request: ' + (lastWrite ? JSON.stringify(lastWrite) : 'none'); out.textContent = det; try { if (window.ONT && ONT.copy) ONT.copy(det); } catch (e2) { /* ignore */ } } b.disabled = false; }; };
     run('#ma', async (d, log) => { const r = await blockDevice(d.mac, true); log('Wi-Fi filter: ' + (r.ok ? 'added' : 'router did not accept it') + ', filter ' + (r.on ? 'on' : 'off')); });
     run('#mb', async (d, log) => { const r = await ipCut(d.ip, log); log(r.ok ? 'Firewall cut applied' : r.undone ? 'Undone: your own phone lost internet' : 'Not applied'); });
     run('#mc', async (d, log) => { const r = await blockDevice(d.mac, true); log('Wi-Fi filter: ' + (r.ok ? 'added' : 'not accepted')); const c = await ipCut(d.ip, log); log(c.ok ? 'Firewall cut applied' : c.undone ? 'Undone: your own phone lost internet' : 'Firewall cut not applied'); });
