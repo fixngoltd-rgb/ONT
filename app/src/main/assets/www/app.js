@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '55';
+const UI_VER = '56';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -724,8 +724,8 @@ function deviceSheet(d, isBlocked, dn) {
     (d.mac && !blocked ? '<label>Block for</label><div class="segc" id="dur"><button data-h="0" class="on">Forever</button><button data-h="1">1 h</button><button data-h="2">2 h</button><button data-h="8">8 h</button><button data-h="24">24 h</button></div>' : '') +
     '<div style="height:18px"></div>' +
     (d.mac ? (blocked
-      ? '<button class="b soft full" id="act">Unblock this device</button>'
-      : '<button class="b bad full" id="act">Block this device</button><div class="sm" style="margin-top:8px">If it is on Wi-Fi, the router\'s Wi-Fi restarts once so it is kicked off. Everyone drops for about 15 seconds and rejoins on their own.</div>') : '') +
+      ? '<button class="b soft full" id="act">Unblock this device</button><div style="margin-top:8px"><button class="b bad full" id="kickb">Kick off now (restarts Wi-Fi, everyone drops ~15 s)</button></div><div class="sm" id="kickmsg" style="margin-top:8px"></div>'
+      : '<button class="b bad full" id="act">Block this device</button><div class="sm" style="margin-top:8px">Blocking stops it joining and cuts its internet at the router firewall. If it still stays connected, Kick off now restarts Wi-Fi.</div>') : '') +
     '<button class="b ghost full" id="x" style="margin-top:6px">Close</button>');
   $('#x').onclick = closeSheet;
   document.querySelectorAll('#dur button').forEach((b) => b.onclick = () => {
@@ -738,6 +738,14 @@ function deviceSheet(d, isBlocked, dn) {
     if (v) n[d.mac.toLowerCase()] = v; else delete n[d.mac.toLowerCase()];
     jset('nicks', n); closeSheet(); toast('Saved'); go('devices');
   };
+  const kb = $('#kickb');
+  if (kb) kb.onclick = async () => {
+    if (kb.dataset.c !== '1') { kb.dataset.c = '1'; kb.textContent = 'Tap again. Calls on Wi-Fi will drop'; setTimeout(() => { kb.dataset.c = ''; kb.textContent = 'Kick off now (restarts Wi-Fi, everyone drops ~15 s)'; }, 5000); return; }
+    kb.disabled = true; kb.textContent = 'Restarting Wi-Fi…';
+    let k; try { k = await kickWifi(d.mac); } catch (e) { k = { err: e.message }; }
+    const m = $('#kickmsg'); if (m) m.textContent = k.err ? k.err : !k.was ? 'It was not on Wi-Fi.' : k.gone === true ? 'Kicked off. It is gone from the router\'s connected list.' : k.gone === false ? 'Wi-Fi restarted but the router still shows it connected.' : 'Wi-Fi restarted. Could not re-check yet.';
+    kb.disabled = false; kb.dataset.c = ''; kb.textContent = 'Kick off now (restarts Wi-Fi, everyone drops ~15 s)';
+  };
   const act = $('#act');
   if (act) act.onclick = async () => {
     if (act.dataset.c !== '1') { act.dataset.c = '1'; act.textContent = 'Tap again to confirm'; return; }
@@ -746,14 +754,15 @@ function deviceSheet(d, isBlocked, dn) {
       const key = d.mac.toLowerCase();
       if (blocked) {
         await unblockAny(d.mac);
+        try { if (d.ip) { const stp = await ipLoad(); for (const x of stp.rules.filter((x) => x.src === d.ip && x.src2 === d.ip && /drop/i.test(x.action))) { await ipRemove(x.domain); await sleep(800); } } } catch (e) { /* firewall rule is optional */ }
         const t = jget('timers', {}); delete t[key]; jset('timers', t);
         closeSheet(); toast('Unblocked'); go('devices');
       } else {
         const r = await blockDevice(d.mac, isWireless(d));
         if (r.ok && dur) { const t = jget('timers', {}); t[key] = Date.now() + dur * 3600000; jset('timers', t); }
-        let k = null; if (r.ok && r.on && isWireless(d)) { act.textContent = 'Restarting Wi-Fi to kick it off…'; try { k = await kickWifi(d.mac); } catch (e) { k = { err: e.message }; } }
+        let cut = null; if (r.ok && r.on && d.ip) { act.textContent = 'Cutting its internet…'; try { cut = await ipCut(d.ip, () => {}); } catch (e) { cut = { ok: false, err: e.message }; } }
         closeSheet();
-        toast(!(r.ok && r.on) ? (r.ok ? 'Added, but the filter is still off' : 'The router did not accept it') : !k ? 'Blocked' : k.err ? 'Blocked, but ' + k.err : !k.was ? 'Blocked. It was not on Wi-Fi.' : k.gone === true ? 'Blocked and kicked off Wi-Fi' : k.gone === false ? 'Blocked, but the router still shows it connected' : 'Blocked. Wi-Fi restarted; could not re-check yet', 7000);
+        toast(!(r.ok && r.on) ? (r.ok ? 'Added, but the filter is still off' : 'The router did not accept it') : cut && cut.ok ? 'Blocked, and its internet is cut at the router firewall' : cut && cut.undone ? 'Blocked, but the internet cut was undone because your phone lost internet' : isWireless(d) ? 'Blocked. If it is on Wi-Fi now it may stay on until you tap Kick off now.' : 'Blocked', 7000);
         go('devices');
       }
     } catch (e) { toast(e.message); act.disabled = false; }
@@ -958,7 +967,7 @@ views.block = async function (alive) {
     const mac = $('#mac').value.trim();
     if (!MAC_RE.test(mac)) return toast('That is not a valid MAC address');
     const b = $('#add'); b.disabled = true; b.textContent = 'Working…';
-    try { const r = await blockDevice(mac, true); let k = null; if (r.ok && r.on) { b.textContent = 'Restarting Wi-Fi…'; try { k = await kickWifi(mac); } catch (e) { k = { err: e.message }; } } toast(!(r.ok && r.on) ? (r.ok ? 'Added, but the filter is off' : 'The router did not accept it') : !k ? 'Blocked' : k.err ? 'Blocked, but ' + k.err : !k.was ? 'Blocked. It was not on Wi-Fi.' : k.gone === true ? 'Blocked and kicked off Wi-Fi' : k.gone === false ? 'Blocked, but the router still shows it connected' : 'Blocked. Wi-Fi restarted', 7000); go('block'); } catch (e) { toast(e.message); b.disabled = false; b.textContent = 'Block'; }
+    try { const r = await blockDevice(mac, true); toast(r.ok && r.on ? 'Blocked. A connected device stays on until Wi-Fi restarts.' : r.ok ? 'Added, but the filter is off' : 'The router did not accept it', 5000); go('block'); } catch (e) { toast(e.message); b.disabled = false; b.textContent = 'Block'; }
   };
   const ra = $('#reapply');
   if (ra) ra.onclick = async () => {
