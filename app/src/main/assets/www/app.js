@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '54';
+const UI_VER = '55';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -538,6 +538,19 @@ async function assocMacs() {
   out.ok = /new\s+Array\(/.test(r.body || '');
   return out;
 }
+// The router's MAC filters stop a device joining but do not drop one that is already connected. Restarting the Wi-Fi radio drops everyone; the blocked device then cannot rejoin.
+async function kickWifi(mac) {
+  const key = mac.toLowerCase();
+  const before = await assocMacs().catch(() => []);
+  if (!before.includes(key)) return { was: false, gone: true };
+  const c = await chanRead(); if (!c.name || !c.pw) throw new Error('Could not read the Wi-Fi name and password, so Wi-Fi was not restarted');
+  const wb = await api('GET', '/html/amp/wlanbasic/WlanBasic.asp', BRH);
+  const m = encSeen(wb.body); const enc = /AES only/.test(m) ? 'AESEncryption' : /TKIP only/.test(m) ? 'TKIPEncryption' : 'TKIPandAESEncryption';
+  await writeWifi(c.name, c.pw, enc, { 'w.Standard': c.std && /^11/.test(c.std) ? c.std : '11bgn' });
+  let now = null;
+  for (let i = 0; i < 6 && now === null; i++) { await sleep(5000); try { const l = await assocMacs(); if (l.ok !== false) now = l; } catch (e) { /* radio still restarting */ } }
+  return { was: true, gone: now ? !now.includes(key) : null };
+}
 // Per-device Wi-Fi link report: the signal and speed the ROUTER sees for each connected device.
 async function sigReport() {
   const pg = await api('GET', '/html/amp/wlaninfo/wlaninfo.asp', BRH);
@@ -712,7 +725,7 @@ function deviceSheet(d, isBlocked, dn) {
     '<div style="height:18px"></div>' +
     (d.mac ? (blocked
       ? '<button class="b soft full" id="act">Unblock this device</button>'
-      : '<button class="b bad full" id="act">Block this device</button>') : '') +
+      : '<button class="b bad full" id="act">Block this device</button><div class="sm" style="margin-top:8px">If it is on Wi-Fi, the router\'s Wi-Fi restarts once so it is kicked off. Everyone drops for about 15 seconds and rejoins on their own.</div>') : '') +
     '<button class="b ghost full" id="x" style="margin-top:6px">Close</button>');
   $('#x').onclick = closeSheet;
   document.querySelectorAll('#dur button').forEach((b) => b.onclick = () => {
@@ -738,8 +751,9 @@ function deviceSheet(d, isBlocked, dn) {
       } else {
         const r = await blockDevice(d.mac, isWireless(d));
         if (r.ok && dur) { const t = jget('timers', {}); t[key] = Date.now() + dur * 3600000; jset('timers', t); }
+        let k = null; if (r.ok && r.on && isWireless(d)) { act.textContent = 'Restarting Wi-Fi to kick it off…'; try { k = await kickWifi(d.mac); } catch (e) { k = { err: e.message }; } }
         closeSheet();
-        toast(r.ok && r.on ? (isWireless(d) ? 'Blocked on Wi-Fi. If it still has internet, switch its Wi-Fi off and on.' : 'Blocked') : r.ok ? 'Added, but the filter is still off' : 'The router did not accept it', 6000);
+        toast(!(r.ok && r.on) ? (r.ok ? 'Added, but the filter is still off' : 'The router did not accept it') : !k ? 'Blocked' : k.err ? 'Blocked, but ' + k.err : !k.was ? 'Blocked. It was not on Wi-Fi.' : k.gone === true ? 'Blocked and kicked off Wi-Fi' : k.gone === false ? 'Blocked, but the router still shows it connected' : 'Blocked. Wi-Fi restarted; could not re-check yet', 7000);
         go('devices');
       }
     } catch (e) { toast(e.message); act.disabled = false; }
@@ -944,7 +958,7 @@ views.block = async function (alive) {
     const mac = $('#mac').value.trim();
     if (!MAC_RE.test(mac)) return toast('That is not a valid MAC address');
     const b = $('#add'); b.disabled = true; b.textContent = 'Working…';
-    try { const r = await blockDevice(mac, true); toast(r.ok && r.on ? 'Blocked' : r.ok ? 'Added, but the filter is off' : 'The router did not accept it', 5000); go('block'); } catch (e) { toast(e.message); b.disabled = false; b.textContent = 'Block'; }
+    try { const r = await blockDevice(mac, true); let k = null; if (r.ok && r.on) { b.textContent = 'Restarting Wi-Fi…'; try { k = await kickWifi(mac); } catch (e) { k = { err: e.message }; } } toast(!(r.ok && r.on) ? (r.ok ? 'Added, but the filter is off' : 'The router did not accept it') : !k ? 'Blocked' : k.err ? 'Blocked, but ' + k.err : !k.was ? 'Blocked. It was not on Wi-Fi.' : k.gone === true ? 'Blocked and kicked off Wi-Fi' : k.gone === false ? 'Blocked, but the router still shows it connected' : 'Blocked. Wi-Fi restarted', 7000); go('block'); } catch (e) { toast(e.message); b.disabled = false; b.textContent = 'Block'; }
   };
   const ra = $('#reapply');
   if (ra) ra.onclick = async () => {
