@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '42';
+const UI_VER = '43';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -538,6 +538,20 @@ async function assocMacs() {
   out.ok = /new\s+Array\(/.test(r.body || '');
   return out;
 }
+// Per-device Wi-Fi link report: the signal and speed the ROUTER sees for each connected device.
+async function sigReport() {
+  const pg = await api('GET', '/html/amp/wlaninfo/wlaninfo.asp', BRH);
+  const fm = /function\s+stAssociatedDevice\s*\(([^)]*)\)/.exec(pg.body || ''); const names = fm ? fm[1].split(',').map((x) => x.trim()) : [];
+  const out = []; const nm = {}; try { (await loadDevices()).forEach((d) => { if (d.mac) nm[d.mac.toLowerCase()] = d.name || ''; }); } catch (e) { /* optional */ }
+  for (let k = 0; k < 3; k++) {
+    const r = await api('POST', '/html/amp/wlaninfo/getassociateddeviceinfo.asp', Object.assign({}, BRH, FORM), '');
+    const recs = parseObjs(r.body || '').filter((o) => o.type === 'stAssociatedDevice' && /^[0-9a-f:]{17}$/i.test(o.f[1] || ''));
+    recs.forEach((o) => { const m = (o.f[1] || '').toLowerCase(); out.push((k ? 'again ' : '') + (nm[m] || '?') + ' ' + m + ': ' + o.f.slice(1).map((v, i) => (names[i + 1] || 'f' + (i + 1)) + '=' + v).join(' ')); });
+    if (k < 2) { out.push('--'); await sleep(4000); }
+  }
+  return 'UI ' + UI_VER + ' · ' + new Date().toString() + '\nFields: ' + (names.join(', ') || 'unknown') + '\n\n' + out.join('\n');
+}
+
 async function unblockAny(mac) {
   const key = mac.toLowerCase(); let did = false;
   const w = await loadWBlocked();
@@ -1084,6 +1098,7 @@ views.tools = async function () {
     '<label>Password</label><input class="pv" id="pass" type="password" value="' + esc(pref('pass', 'admin')) + '">' +
     '<div style="margin-top:16px"><button class="b full" id="save">Save</button></div></div></div>' +
     '<div id="dgwrap" hidden><div style="margin:8px 0 0"><button class="b ghost" id="dback" style="padding-left:0">‹ Back</button></div><div class="sm" style="margin:0 6px 4px">Bug-testing tools for sending me results. Most only read. The two filter diagnose tools briefly add a test entry to the router\'s filter and remove it.</div>' +
+    '<div class="sec">Wi-Fi signal and speed per device</div><div class="card pad"><div class="sm">Read-only. Shows the signal and link speed the router sees for every device on Wi-Fi. Run it while standing in the far room with the TV on. It reads three times, 4 seconds apart, and copies the result.</div><div style="margin-top:12px"><button class="b full" id="sigr">Run signal report</button></div><pre class="pv" id="sigo" hidden style="margin-top:12px"></pre></div>' +
     '<div class="sec">Wi-Fi settings dump</div><div class="card pad"><div class="sm">Read-only. Reads every Wi-Fi, LAN and DHCP setting page in full (passwords hidden) so I can compare them with the earlier capture. Takes under a minute. Copy the result and send it to me.</div><div style="margin-top:12px"><button class="b soft full" id="wdump">Dump Wi-Fi settings</button></div><div class="sm" id="wdst" style="margin-top:8px"></div><pre class="pv" id="wdout" hidden></pre><button class="b ghost sm2" id="wdcp" hidden>Copy result</button></div>' +
     '<div class="sec">IP filter details</div><div class="card pad"><div class="sm">Read-only. Reads how the router\'s IP filter (firewall) page adds a rule, so I can build a block that cuts a device off even while it is connected. The result is copied for you. Paste it to me.</div><div style="margin-top:12px"><button class="b soft full" id="ipcol">Collect IP filter details</button></div><pre class="pv" id="ipout" hidden></pre></div>' +
     '<div class="sec">Wi-Fi air report</div><div class="card pad"><div class="sm">Read-only. Reads which devices are on Wi-Fi with their signal and speed, and which other Wi-Fi networks are nearby on which channel. Copy the result and send it to me.</div><div style="margin-top:12px"><button class="b soft full" id="aircol">Collect Wi-Fi air report</button></div><pre class="pv" id="airout" hidden></pre><button class="b ghost sm2" id="aircp" hidden>Copy result</button></div>' +
@@ -1107,6 +1122,11 @@ views.tools = async function () {
     '<div id="mm2"><div class="sec">App</div><div class="card pad"><div class="kv"><span>UI version</span><span>' + UI_VER + '</span></div><div class="kv"><span>Update check</span><span id="uistat" style="font-weight:500;font-size:13px">' + esc(pref('uiStatus', 'not checked yet')) + '</span></div>' +
     '<div style="margin-top:12px" class="seg"><button class="b soft sm2" id="chk">Check for update</button><button class="b ghost sm2" id="rst">Reset UI</button></div></div>' +
     '<div class="card"><div class="row tap" id="dopen"><div class="grow"><div class="name">Diagnostics</div><div class="sm">Bug-testing tools</div></div><span class="chev">›</span></div></div></div>';
+  $('#sigr').onclick = async () => {
+    const b = $('#sigr'), o = $('#sigo'); b.disabled = true; o.hidden = false; o.textContent = 'Reading…';
+    try { const t = await sigReport(); o.textContent = t; try { if (window.ONT && ONT.copy) ONT.copy(t); } catch (e) { /* ignore */ } toast('Copied. Paste it to me.', 5000); } catch (e) { o.textContent = 'Error: ' + e.message; }
+    b.disabled = false;
+  };
   $('#wdump').onclick = async () => {
     const b = $('#wdump'), out = $('#wdout'), st = $('#wdst'); b.disabled = true; out.hidden = false; out.textContent = ''; let rep = 'UI ' + UI_VER + ' · ' + new Date().toString() + '\n\n';
     const pages = ['/html/amp/wlanbasic/WlanBasic.asp', '/html/amp/wlanadv/WlanAdvance.asp', '/html/amp/wlaninfo/wlaninfo.asp', '/html/amp/wificovercfg/wifiCover.asp', '/html/amp/wificoverinfo/wlancoverinfo.asp', '/html/amp/wifische/WlanSchedule.asp', '/html/bbsp/wlanmacfilter/wlanmacfilter.asp', '/html/bbsp/macfilter/macfilter.asp', '/html/amp/ethinfo/ethinfo.asp', '/html/bbsp/dhcpservercfg/dhcp2.asp', '/html/bbsp/lanaddress/lanaddress.asp', '/html/ssmp/deviceinfo/deviceinfo.asp'];
