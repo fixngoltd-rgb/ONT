@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '50';
+const UI_VER = '51';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -805,7 +805,7 @@ views.wifi = async function (alive) {
     '<div class="sm" style="margin:10px 0 0">Anyone scans it with their phone camera and joins without typing the password.</div></div>' +
     '<div class="sec">Connection speed</div><div class="card pad"><div class="kv" style="border-top:0"><span>Encryption now</span><span id="encnow">Reading…</span></div><div class="sm" style="margin:8px 0 12px">Original router setting: TKIP + AES. Either button keeps your name and password, and Wi-Fi drops for a moment.</div><button class="b soft full" id="encfix">Set encryption to AES only</button><div style="margin-top:8px"><button class="b soft full" id="encback">Set back to TKIP + AES (the original)</button></div></div>' +
     '<div class="sec">Wi-Fi channel</div><div class="card pad"><div class="kv" style="border-top:0"><span>Channel setting</span><span id="chset">Reading…</span></div><div class="kv"><span>Channel in use</span><span id="chuse">…</span></div><div class="kv"><span>Mode · width · power</span><span id="chmode">…</span></div><div class="sm" style="margin:8px 0 12px">Pins channel 11, the one furthest from the neighbour network now on channel 1. Keeps 20 MHz, full power and the same mode. Wi-Fi drops for a moment. Undo puts the channel back to Auto.</div><button class="b full" id="chbest">Apply best settings</button><div style="margin-top:8px"><button class="b soft full" id="chundo">Undo (channel back to Auto)</button></div><div class="sm" style="margin:12px 0 8px">Or pick a channel only:</div><div style="display:flex;gap:8px"><button class="b soft full" data-ch="1">1</button><button class="b soft full" data-ch="6">6</button><button class="b soft full" data-ch="11">11</button><button class="b soft full" data-ch="0">Auto</button></div><div class="sm" id="chmsg" style="margin-top:10px"></div></div>' +
-    '<div class="sec">Signal now</div><div class="card pad"><div class="sm" style="margin:0 0 10px">How loudly the router hears each phone, and each neighbour network and the channel it is on. Closer to zero is louder: -40 is right next to the router, -65 good, -80 weak.</div><button class="b full" id="sigb">Read signal now</button><div id="sigout" style="margin-top:12px"></div></div>' +
+    '<div class="sec">Signal now</div><div class="card pad"><div class="sm" style="margin:0 0 10px">How loudly the router hears each phone, and each neighbour network and the channel it is on. Closer to zero is louder: -40 is right next to the router, -65 good, -80 weak.</div><button class="b full" id="sigb">Read signal now</button><div style="margin-top:8px"><button class="b soft full" id="roomb">Room test (stand in the slow room, tap once)</button></div><div id="roomout" class="sm" style="margin-top:12px;white-space:pre-wrap"></div><div id="sigout" style="margin-top:12px"></div></div>' +
     '<div class="sec">Weak signal</div><div class="card pad"><div class="kv" style="border-top:0"><span>Weak-signal switching</span><span id="covnow">Reading…</span></div><div class="sm" style="margin:8px 0 12px">A router setting (Wi-Fi Cover) that drops phones whose signal is weaker than about -79. In a far room that can cut the connection. Turn it off, then test the far room.</div><button class="b soft full" id="covoff">Turn off weak-signal switching</button><div style="margin-top:8px"><button class="b soft full" id="covon">Turn it back on</button></div></div>' +
     '<div class="sec">All networks on the router</div><div class="card">' +
     (nets.length ? nets.map((n) => '<div class="row"><div class="grow"><div class="name">' + PV(n.ssid || '(no name)') + '</div><div class="sm">' + (n.idx <= 4 ? '2.4 GHz' : '5 GHz') + ' · network ' + n.idx + '</div></div></div>').join('') : '<div class="empty">None found</div>') + '</div>' +
@@ -890,6 +890,26 @@ views.wifi = async function (alive) {
         (nbs.length ? nbs.map((d) => row(d.n, 'ch ' + esc(d.ch) + ' · ' + (isNaN(d.r) ? '?' : d.r + ' dBm'))).join('') : '<div class="sm">None heard</div>');
     } catch (e) { out.textContent = e.message; }
     b.disabled = false; b.textContent = 'Read signal now';
+  };
+  $('#roomb').onclick = async () => {
+    const b = $('#roomb'), out = $('#roomout'); b.disabled = true; b.textContent = 'Testing… about 40 seconds';
+    const L = []; const log = (t) => { L.push(t); out.textContent = L.join('\n'); };
+    const timed = async (fn) => { const t0 = performance.now(); try { await fn(); return Math.round(performance.now() - t0); } catch (e) { return -1; } };
+    const stat = (a) => { const ok = a.filter((x) => x >= 0).sort((x, y) => x - y); return 'failed ' + (a.length - ok.length) + ' of ' + a.length + (ok.length ? ' · median ' + ok[Math.floor(ok.length / 2)] + ' ms · worst ' + ok[ok.length - 1] + ' ms' : ''); };
+    try {
+      log('UI ' + UI_VER + ' · room test · ' + new Date().toString());
+      const rt = []; for (let i = 0; i < 10; i++) { rt.push(await timed(() => api('GET', '/html/amp/wlaninfo/wlaninfo.asp', BRH))); }
+      log('Router page: ' + stat(rt));
+      const it = []; for (let i = 0; i < 10; i++) { it.push(await timed(async () => { const c = new AbortController(); const t = setTimeout(() => c.abort(), 6000); try { await fetch('https://www.gstatic.com/generate_204?' + Date.now() + i, { mode: 'no-cors', cache: 'no-store', signal: c.signal }); } finally { clearTimeout(t); } })); }
+      log('Internet (google): ' + stat(it));
+      const t0 = performance.now(); let bytes = 0, dl = 'failed';
+      try { const c = new AbortController(); const t = setTimeout(() => c.abort(), 15000); const r = await fetch('https://speed.cloudflare.com/__down?bytes=3000000&r=' + Date.now(), { cache: 'no-store', signal: c.signal }); const buf = await r.arrayBuffer(); clearTimeout(t); bytes = buf.byteLength; dl = (bytes * 8 / 1e6 / ((performance.now() - t0) / 1000)).toFixed(1) + ' Mbps (' + (bytes / 1e6).toFixed(1) + ' MB in ' + Math.round(performance.now() - t0) + ' ms)'; } catch (e) { dl = 'failed or timed out after ' + Math.round(performance.now() - t0) + ' ms'; }
+      log('Download: ' + dl);
+      let sr = ''; try { sr = await sigReport(); } catch (e) { sr = 'signal read failed: ' + e.message; }
+      log('\nRouter-side signal report:\n' + sr);
+      try { if (window.ONT && ONT.copy) ONT.copy(L.join('\n')); toast('Result copied. Paste it to me.', 5000); } catch (e) { /* ignore */ }
+    } catch (e) { log('error: ' + e.message); }
+    b.disabled = false; b.textContent = 'Room test (stand in the slow room, tap once)';
   };
   const covShow = async () => { try { const c = await coverRead(); $('#covnow').textContent = c.ok ? Object.keys(c.rec).filter((k) => k !== 'domain').map((k) => k.replace(/^x\./, '') + ' ' + c.rec[k]).join(' · ').slice(0, 160) : 'could not read'; return c; } catch (e) { $('#covnow').textContent = 'could not read'; return null; } };
   covShow();
