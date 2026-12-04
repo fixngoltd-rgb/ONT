@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '49';
+const UI_VER = '50';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -881,7 +881,10 @@ views.wifi = async function (alive) {
       const nb = await api('POST', '/html/amp/wlaninfo/getneighbourAPinfo.asp', Object.assign({}, BRH, FORM), '');
       const nbs = parseObjs(nb.body || '').filter((o) => o.type === 'stNeighbourAP').map((o) => ({ n: o.f[1] || '(hidden)', ch: o.f[4], r: parseInt(o.f[5], 10) })).sort((x, y) => y.r - x.r);
       const row = (l, r) => '<div class="kv"><span>' + esc(l) + '</span><span>' + r + '</span></div>';
-      out.innerHTML = '<div class="sm" style="margin:0 0 4px">Router is on channel ' + esc(c.inUse) + '. Phones connected (what the router hears):</div>' +
+      let raw = ''; try { const wb = await api('GET', '/html/amp/wlanbasic/WlanBasic.asp', BRH); raw = parseObjs(wb.body || '').filter((o) => /^stWlan/.test(o.type) && /WLANConfiguration\.1(\.|$)/.test(o.f[0] || '')).map((o) => o.type + ' ' + o.f.map((v, i) => i + '=' + (/key|pass|psk/i.test(o.type) ? '***' : v)).join(' | ')).join('\n'); } catch (e) { /* optional */ }
+      const known = c.inUse && c.inUse !== '?' && /^\d+$/.test(c.inUse);
+      if (!known) { try { ONT.copy('UI ' + UI_VER + ' channel fields\n' + raw); } catch (e) { /* ignore */ } }
+      out.innerHTML = '<div class="sm" style="margin:0 0 4px">' + (known ? 'Router is on channel ' + esc(c.inUse) : 'Router channel in use: could not read (setting is ' + esc(c.setting) + '; field list copied for me)') + '. Phones connected (what the router hears):</div>' +
         (devs.length ? devs.map((d) => row(d.n, isNaN(d.r) ? '?' : d.r + ' dBm')).join('') : '<div class="sm">None connected</div>') +
         '<div class="sm" style="margin:12px 0 4px">Other networks nearby (channel, strength):</div>' +
         (nbs.length ? nbs.map((d) => row(d.n, 'ch ' + esc(d.ch) + ' · ' + (isNaN(d.r) ? '?' : d.r + ' dBm'))).join('') : '<div class="sm">None heard</div>');
