@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '41';
+const UI_VER = '42';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -751,7 +751,17 @@ async function writeWifi(name, pw, enc) {
         'w.BeaconType': 'WPAand11i', 'w.WEPEncryptionLevel': '104-bit', 'w.WEPKeyIndex': '1', 'w.Key': pw,
   });
 }
-const encSeen = (body) => { const l = (body || '').split(/\r?\n/).find((x) => /new stWlan\("InternetGatewayDevice\.LANDevice\.1\.WLANConfiguration\.1"/.test(x)) || ''; return (l.match(/(TKIPandAESEncryption|AESEncryption|TKIPEncryption)/g) || []).join(' / ') || 'unknown'; };
+
+/* ---- Wi-Fi Cover service: weak-signal switching (kicks clients under about -79 dBm) ---- */
+async function coverRead() {
+  const r = await api('GET', '/html/amp/wificovercfg/wifiCover.asp', BRH); const b = r.body || '';
+  const fm = /function\s+stWifiCoverService\s*\(([^)]*)\)/.exec(b); const names = fm ? fm[1].split(',').map((x) => x.trim()) : [];
+  const ob = parseObjs(b).find((o) => o.type === 'stWifiCoverService'); const rec = {};
+  if (ob) { rec.domain = ob.f[0]; names.slice(1).forEach((n, i) => { rec[n] = ob.f[i + 1]; }); }
+  return { ok: !!ob && /AutoSwitchAP/i.test(Object.keys(rec).join(' ')), rec, names, domain: ob ? ob.f[0] : '' };
+}
+const coverSet = (domain, on) => postForm('/html/amp/wificovercfg/set.cgi?x=' + domain + '&RequestFile=html/amp/wificovercfg/wifiCover.asp', { 'x.AutoSwitchAP': on ? '1' : '0' });
+const encSeen = (body) => { const l = (body || '').split(/\r?\n/).find((x) => /new stWlan\("InternetGatewayDevice\.LANDevice\.1\.WLANConfiguration\.1"/.test(x)) || ''; const m = l.match(/"(WPAand11i|11i|WPA|Basic|None)","[^"]*","[^"]*","([^"]*)","[^"]*","([^"]*)","[^"]*","([^"]*)"/); if (!m) return 'unknown'; const nice = (t) => ({ TKIPandAESEncryption: 'TKIP + AES', AESEncryption: 'AES only', TKIPEncryption: 'TKIP only' }[t] || t); const use = m[1] === 'WPAand11i' ? m[4] : m[1] === '11i' ? m[3] : m[1] === 'WPA' ? m[2] : ''; return (m[1] === 'WPAand11i' ? 'WPA + WPA2: ' : m[1]) + nice(use); };
 /* ------------------------------------------------------------ wi-fi */
 views.wifi = async function (alive) {
   const l = await api('GET', '/html/amp/common/wlan_list.asp');
@@ -772,6 +782,7 @@ views.wifi = async function (alive) {
     '<div class="sec">Share</div><div class="card pad"><button class="b soft full" id="qrb">Show QR code to join this Wi-Fi</button>' +
     '<div class="sm" style="margin:10px 0 0">Anyone scans it with their phone camera and joins without typing the password.</div></div>' +
     '<div class="sec">Connection speed</div><div class="card pad"><div class="kv" style="border-top:0"><span>Encryption now</span><span id="encnow">Reading…</span></div><div class="sm" style="margin:8px 0 12px">Original router setting: TKIP + AES. Either button keeps your name and password, and Wi-Fi drops for a moment.</div><button class="b soft full" id="encfix">Set encryption to AES only</button><div style="margin-top:8px"><button class="b soft full" id="encback">Set back to TKIP + AES (the original)</button></div></div>' +
+    '<div class="sec">Weak signal</div><div class="card pad"><div class="kv" style="border-top:0"><span>Weak-signal switching</span><span id="covnow">Reading…</span></div><div class="sm" style="margin:8px 0 12px">A router setting (Wi-Fi Cover) that drops phones whose signal is weaker than about -79. In a far room that can cut the connection. Turn it off, then test the far room.</div><button class="b soft full" id="covoff">Turn off weak-signal switching</button><div style="margin-top:8px"><button class="b soft full" id="covon">Turn it back on</button></div></div>' +
     '<div class="sec">All networks on the router</div><div class="card">' +
     (nets.length ? nets.map((n) => '<div class="row"><div class="grow"><div class="name">' + PV(n.ssid || '(no name)') + '</div><div class="sm">' + (n.idx <= 4 ? '2.4 GHz' : '5 GHz') + ' · network ' + n.idx + '</div></div></div>').join('') : '<div class="empty">None found</div>') + '</div>' +
     '<div class="sm" style="margin:0 8px 14px">Only the 2.4 GHz network can be edited here for now. 5 GHz and guest need one recording from the old portal (More → Record).</div>';
@@ -806,6 +817,20 @@ views.wifi = async function (alive) {
   }; };
   encSet('#encfix', 'AESEncryption', 'Set encryption to AES only');
   encSet('#encback', 'TKIPandAESEncryption', 'Set back to TKIP + AES (the original)');
+  const covShow = async () => { try { const c = await coverRead(); $('#covnow').textContent = c.ok ? Object.keys(c.rec).filter((k) => k !== 'domain').map((k) => k.replace(/^x\./, '') + ' ' + c.rec[k]).join(' · ').slice(0, 160) : 'could not read'; return c; } catch (e) { $('#covnow').textContent = 'could not read'; return null; } };
+  covShow();
+  const covBtn = (id, on, label) => { $(id).onclick = async () => {
+    const b = $(id); if (b.dataset.c !== '1') { b.dataset.c = '1'; b.textContent = 'Tap again to confirm'; return; }
+    b.disabled = true;
+    try {
+      const c = await coverRead(); if (!c.ok || !c.domain) throw new Error('Could not read the Wi-Fi Cover settings, nothing changed');
+      await coverSet(c.domain, on); await sleep(2000); const d = await covShow();
+      const key = d && Object.keys(d.rec).find((k) => /AutoSwitchAP/i.test(k)); const v = key ? d.rec[key] : '?';
+      toast(String(v) === (on ? '1' : '0') ? 'Done. Test the far room.' : 'The router did not change it (reads ' + v + ')', 6000);
+    } catch (e) { toast(e.message, 6000); }
+    b.disabled = false; b.dataset.c = ''; b.textContent = label;
+  }; };
+  covBtn('#covoff', false, 'Turn off weak-signal switching'); covBtn('#covon', true, 'Turn it back on');
   $('#go').onclick = async () => {
     const pw = $('#pw').value, name = $('#ssid').value.trim();
     if (pw.length < 8 || pw.length > 63) return toast('Password must be 8–63 characters');
