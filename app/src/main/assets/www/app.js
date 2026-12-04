@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '56';
+const UI_VER = '57';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -528,7 +528,7 @@ async function wAdd(mac) {
 }
 const wRemove = (domain) => postForm(WF + 'del.cgi?x=InternetGatewayDevice.X_HW_Security.WLANMacFilter&' + WFR, { [domain]: '' });
 async function setWFilter(mode) { // 'off' | 'block' | 'allow'
-  const f = mode === 'off' ? { 'x.WlanMacFilterRight': '0', 'x.WlanMacFilterPolicy': '0', 'x.MacFilterRight': '0' } : { 'x.WlanMacFilterRight': '1', 'x.WlanMacFilterPolicy': mode === 'allow' ? '1' : '0' };
+  const f = mode === 'off' ? { 'x.WlanMacFilterRight': '0', 'x.WlanMacFilterPolicy': '0', 'x.MacFilterRight': '0' } : { 'x.WlanMacFilterPolicy': mode === 'allow' ? '1' : '0', 'x.WlanMacFilterRight': '1', 'x.MacFilterRight': '0' }; // the router's own page also sends MacFilterRight=0 when it turns the Wi-Fi filter on
   await postForm(WFURL, f); await sleep(1500);
   return filterState((await api('GET', WF + 'wlanmacfilter.asp')).body);
 }
@@ -574,14 +574,16 @@ async function unblockAny(mac) {
   if (!did) throw new Error('That MAC is not in either filter list');
 }
 async function blockDevice(mac, wireless) {
-  // Both filters, always. The cable (LAN) MAC filter is the one the first app versions used for every device, Wi-Fi ones included.
-  let wOk = false, wOn = false;
+  // Wi-Fi devices: the Wi-Fi MAC filter only, sent the way the router's own page sends it (it switches the cable filter off, the two are either/or).
+  // Wired devices: the cable MAC filter.
   if (wireless) {
+    let wOk = false, wOn = false;
     try {
-      const w = await loadWBlocked();
-      if (!(w.st.on && w.st.mode !== '1')) await setWFilter('block');
-      const r = await wAdd(mac); wOk = r.ok; wOn = (await loadWBlocked()).st.on;
-    } catch (e) { /* the cable filter below still applies */ }
+      const w = await loadWBlocked(); if (!(w.st.on && w.st.mode !== '1')) await setWFilter('block');
+      if (!(await loadWBlocked()).list.some((x) => x.mac === mac.toLowerCase())) { const r = await wAdd(mac); wOk = r.ok; } else wOk = true;
+      await sleep(1200); const w2 = await loadWBlocked(); wOk = w2.list.some((x) => x.mac === mac.toLowerCase()); wOn = w2.st.on;
+    } catch (e) { /* reported below */ }
+    return { ok: wOk, on: wOk && wOn, cable: false, wifi: wOk && wOn };
   }
   const st = filterState((await api('GET', MF + 'macfilter.asp')).body);
   if (!(st.on && st.mode === '0')) await postForm(FURL, { 'x.MacFilterPolicy': '0', 'x.MacFilterRight': '1' });
@@ -589,7 +591,7 @@ async function blockDevice(mac, wireless) {
   await sleep(1500);
   const cOk = (await loadBlocked()).some((x) => x.mac === mac.toLowerCase());
   const cOn = filterState((await api('GET', MF + 'macfilter.asp')).body).on;
-  return { ok: cOk || wOk, on: (cOk && cOn) || (wOk && wOn), cable: cOk && cOn, wifi: wOk && wOn };
+  return { ok: cOk, on: cOk && cOn, cable: cOk && cOn, wifi: false };
 }
 
 /* ---- Internet cut-off by IP (router firewall, page ipincoming). Second method: works even when the Wi-Fi filter is ignored. */
@@ -608,33 +610,42 @@ async function netOk() {
 const ipFirewall = (on) => postForm('/html/bbsp/ipincoming/set.cgi?x=InternetGatewayDevice.X_HW_Security&' + IPFR, { 'x.IpFilterInRight': on ? '1' : '0' });
 const ipRemove = (domain) => postForm(IPF + 'del.cgi?x=InternetGatewayDevice.X_HW_Security.IpFilterIn&' + IPFR, { [domain]: '' });
 // Adds one Drop rule for a device's IP (LAN to internet). Turns the firewall on only if needed, checks the phone still has internet, and undoes everything if not.
+const ipRuleF = (dir, ip, pr) => ({ 'x.Protocol': 'ALL', 'x.Direction': dir, 'x.Name': '', 'x.Priority': String(pr), 'x.Action': 'Drop', 'x.SourceIPStart': dir === 'Upstream' ? ip : '', 'x.SourceIPEnd': dir === 'Upstream' ? ip : '', 'x.DestIPStart': dir === 'Downstream' ? ip : '', 'x.DestIPEnd': dir === 'Downstream' ? ip : '', 'x.LanSideTcpPort': '', 'x.LanSideUdpPort': '', 'x.WanSideTcpPort': '', 'x.WanSideUdpPort': '' });
+const ipMine = (r, ip) => /drop/i.test(r.action) && ((/up/i.test(r.dir) && r.src === ip && r.src2 === ip) || (/down/i.test(r.dir) && r.f[6] === ip && r.f[7] === ip));
 async function ipCut(ip, log) {
   if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) throw new Error('No IP address known for that device');
   const st0 = await ipLoad();
   if (!st0.ok) throw new Error('Could not read the router IP filter page, nothing changed');
-  if (st0.rules.length >= 32) throw new Error('The router IP filter list is full (32)');
-  if (st0.rules.some((x) => x.src === ip && x.src2 === ip && /drop/i.test(x.action))) { log('Rule for ' + ip + ' already exists'); return { ok: true, existed: true }; }
+  if (st0.rules.length >= 31) throw new Error('The router IP filter list is nearly full (32 max)');
+  const had = st0.rules.filter((x) => ipMine(x, ip));
+  if (had.length >= 2) { log('Rules for ' + ip + ' already exist'); if (!st0.on) await ipFirewall(true); return { ok: true, existed: true }; }
   const base = await netOk(); log('This phone has internet before: ' + (base ? 'yes' : 'no'));
-  const used = st0.rules.filter((x) => /up/i.test(x.dir)).map((x) => +x.prio); let pr = 1; while (used.includes(pr)) pr++;
-  log('Adding Drop rule for ' + ip + ' (priority ' + pr + ', firewall was ' + (st0.on ? 'on' : 'off') + ', mode ' + st0.policy + ')');
-  await postForm(IPF + 'add.cgi?x=InternetGatewayDevice.X_HW_Security.IpFilterIn&' + IPFR, { 'x.Protocol': 'ALL', 'x.Direction': 'Upstream', 'x.Name': '', 'x.Priority': String(pr), 'x.Action': 'Drop', 'x.SourceIPStart': ip, 'x.SourceIPEnd': ip, 'x.DestIPStart': '', 'x.DestIPEnd': '', 'x.LanSideTcpPort': '', 'x.LanSideUdpPort': '', 'x.WanSideTcpPort': '', 'x.WanSideUdpPort': '' });
-  await sleep(1500);
-  let st = await ipLoad(); const mine = st.rules.find((x) => x.src === ip && !st0.rules.some((y) => y.domain === x.domain));
-  if (!mine) { log('The router did not take the rule. Reply: ' + (lastWrite ? lastWrite.reply : '')); return { ok: false }; }
-  log('Rule saved: ' + mine.f.join(' | ').slice(0, 200));
+  const added = [];
+  for (const dir of ['Upstream', 'Downstream']) {
+    if (had.some((x) => (dir === 'Upstream') === /up/i.test(x.dir))) continue;
+    const cur = await ipLoad(); const used = cur.rules.filter((x) => (dir === 'Upstream') === /up/i.test(x.dir)).map((x) => +x.prio); let pr = 1; while (used.includes(pr)) pr++;
+    log('Adding ' + dir + ' Drop rule for ' + ip + ' (priority ' + pr + ')');
+    await postForm(IPF + 'add.cgi?x=InternetGatewayDevice.X_HW_Security.IpFilterIn&' + IPFR, ipRuleF(dir, ip, pr)); await sleep(1500);
+    const after = await ipLoad(); const mine = after.rules.find((x) => ipMine(x, ip) && (dir === 'Upstream') === /up/i.test(x.dir) && !cur.rules.some((y) => y.domain === x.domain));
+    if (mine) { added.push(mine); log(dir + ' rule saved: ' + mine.f.join(' | ').slice(0, 160)); } else log(dir + ' rule: the router did not take it. Reply: ' + (lastWrite ? lastWrite.reply : ''));
+  }
+  if (!added.length && !had.length) return { ok: false };
+  let st = await ipLoad();
   if (!st.on) { await ipFirewall(true); await sleep(2500); st = await ipLoad(); log('Firewall now ' + (st.on ? 'on' : 'still off')); }
   if (base) {
     const after = await netOk();
     if (!after) {
       log('This phone LOST internet after the change. Undoing…');
-      await ipFirewall(st0.on); await sleep(1500); await ipRemove(mine.domain); await sleep(1500);
+      await ipFirewall(st0.on); await sleep(1500);
+      for (const r of added) { await ipRemove(r.domain); await sleep(1200); }
       const back = await netOk(); log('Undone. Phone internet: ' + (back ? 'back' : 'not back yet, wait 30 s'));
       return { ok: false, undone: true };
     }
     log('This phone still has internet. Good.');
   }
-  return { ok: st.on, rule: mine };
+  return { ok: st.on, rules: added.length + had.length };
 }
+async function ipUncut(ip) { let n = 0; for (let i = 0; i < 6; i++) { const st = await ipLoad(); const r = st.rules.find((x) => ipMine(x, ip)); if (!r) break; await ipRemove(r.domain); await sleep(1200); n++; } return n; }
 const isWireless = (d) => /wireless|wifi|wi-fi|wlan|ssid/i.test([d.portType, d.port].join(' '));
 
 /* ---- DHCP reservations (request names read from the router's own dhcpstatic page) */
@@ -754,7 +765,7 @@ function deviceSheet(d, isBlocked, dn) {
       const key = d.mac.toLowerCase();
       if (blocked) {
         await unblockAny(d.mac);
-        try { if (d.ip) { const stp = await ipLoad(); for (const x of stp.rules.filter((x) => x.src === d.ip && x.src2 === d.ip && /drop/i.test(x.action))) { await ipRemove(x.domain); await sleep(800); } } } catch (e) { /* firewall rule is optional */ }
+        try { if (d.ip) await ipUncut(d.ip); } catch (e) { /* firewall rule is optional */ }
         const t = jget('timers', {}); delete t[key]; jset('timers', t);
         closeSheet(); toast('Unblocked'); go('devices');
       } else {
@@ -993,6 +1004,8 @@ views.blocktools = async function (alive) {
   const rows = (list, kind) => list.length ? list.map((x, i) => '<div class="row"><div class="grow"><div class="name">' + PV(nicks[x.mac] || x.mac) + '</div><div class="sm">' + PV(x.mac) + (timers[x.mac] ? ' · ' + left(timers[x.mac]) : '') + '</div></div><button class="b soft sm2" data-k="' + kind + '" data-u="' + i + '">Remove</button></div>').join('') : '<div class="empty">Nothing blocked</div>';
   $('#view').innerHTML =
     '<div class="card pad"><h2>Check blocking</h2><div class="sm">Checks that the filter is really on, switches it on if it isn\'t, and shows whether any blocked device is still on Wi-Fi.</div><div style="margin-top:12px"><button class="b full" id="chk2">Check and fix blocking</button></div><div style="margin-top:8px"><button class="b soft full" id="force">Force block (tries every fix)</button></div><div id="chkout" style="margin-top:12px" hidden></div></div>' +
+    '<div class="card pad"><h2>Try one method at a time</h2><div class="sm">Pick a device, apply one method, then test internet on that phone. The result lists what the router now holds.</div><select class="pv" id="mdev" style="width:100%;margin-top:10px"></select>' +
+    '<div style="margin-top:10px"><button class="b full" id="ma">A: Wi-Fi filter only</button></div><div style="margin-top:8px"><button class="b full" id="mb">B: Firewall cut, both directions</button></div><div style="margin-top:8px"><button class="b full" id="mc">A + B together</button></div><div style="margin-top:8px"><button class="b soft full" id="mu">Undo everything for this device</button></div><div class="sm" id="mout" style="margin-top:12px;white-space:pre-wrap"></div></div>' +
     '<div class="card pad"><h2>Cut internet by IP</h2><div class="sm">Second method. Uses the router firewall, so it works even when the Wi-Fi filter is ignored. The device stays connected but gets no internet. If your own phone loses internet because of it, the app undoes it by itself.</div><div style="margin-top:12px"><button class="b full" id="ipcut">Cut internet for blocked devices</button></div><div id="ipout" style="margin-top:12px" hidden></div><div id="iprules"></div></div>' +
     '<div class="card pad"><h2>Wi-Fi filter</h2>' + sw('wsw', modeOf(wst)) +
     '<div class="sm" style="margin-top:12px">This is the one that blocks phones and laptops on Wi-Fi. Blocklist: listed devices are cut off. Allowlist: only listed devices get in, so be careful.</div></div>' +
@@ -1103,6 +1116,21 @@ views.blocktools = async function (alive) {
     } catch (e) { /* optional */ }
   };
   ipDraw();
+  (async () => {
+    let devs = []; try { devs = (await loadDevices()).filter((d) => d.mac); } catch (e) { /* optional */ }
+    const sel = $('#mdev'); if (!sel) return;
+    sel.innerHTML = devs.map((d, i) => '<option value="' + i + '">' + esc((nicks[d.mac.toLowerCase()] || d.name || d.devType || 'Unknown') + ' · ' + (d.ip || 'no ip') + (d.online ? ' · online' : '')) + '</option>').join('') || '<option>No devices read</option>';
+    const out = $('#mout');
+    const state = async (d) => {
+      const w = await loadWBlocked(); const ip = await ipLoad(); const on = await assocMacs().catch(() => []);
+      return 'Router now holds for ' + d.mac + ':\n- Wi-Fi filter: ' + (w.st.on ? 'on' : 'OFF') + ', this MAC listed: ' + (w.list.some((x) => x.mac === d.mac.toLowerCase()) ? 'yes' : 'no') + '\n- Firewall: ' + (ip.on ? 'on' : 'OFF') + ', rules for ' + (d.ip || '?') + ': ' + ip.rules.filter((x) => d.ip && ipMine(x, d.ip)).length + ' of 2\n- Still shown as connected to Wi-Fi: ' + (on.includes(d.mac.toLowerCase()) ? 'yes' : 'no') + '\nNow test internet on that phone (open a new web page, then YouTube).';
+    };
+    const run = (id, fn) => { const b = $(id); if (b) b.onclick = async () => { const d = devs[+sel.value]; if (!d) return; b.disabled = true; const lg = []; out.textContent = 'Working…'; try { await fn(d, (t) => { lg.push(t); out.textContent = lg.join('\n'); }); out.textContent = lg.join('\n') + '\n\n' + await state(d); } catch (e) { out.textContent = lg.join('\n') + '\nError: ' + e.message; } b.disabled = false; }; };
+    run('#ma', async (d, log) => { const r = await blockDevice(d.mac, true); log('Wi-Fi filter: ' + (r.ok ? 'added' : 'router did not accept it') + ', filter ' + (r.on ? 'on' : 'off')); });
+    run('#mb', async (d, log) => { const r = await ipCut(d.ip, log); log(r.ok ? 'Firewall cut applied' : r.undone ? 'Undone: your own phone lost internet' : 'Not applied'); });
+    run('#mc', async (d, log) => { const r = await blockDevice(d.mac, true); log('Wi-Fi filter: ' + (r.ok ? 'added' : 'not accepted')); const c = await ipCut(d.ip, log); log(c.ok ? 'Firewall cut applied' : c.undone ? 'Undone: your own phone lost internet' : 'Firewall cut not applied'); });
+    run('#mu', async (d, log) => { try { await unblockAny(d.mac); log('Removed from the Wi-Fi/cable filter'); } catch (e) { log('Not in a filter list'); } const n = await ipUncut(d.ip || ''); log('Firewall rules removed: ' + n); });
+  })();
   $('#ipcut').onclick = async () => {
     const b = $('#ipcut'), o = $('#ipout'); if (b.dataset.c !== '1') { b.dataset.c = '1'; b.textContent = 'Tap again to confirm'; return; }
     b.disabled = true; o.hidden = false; const L = []; const log = (t) => { L.push(t); o.innerHTML = '<pre class="pv" style="max-height:none">' + esc(L.join('\n')) + '</pre>'; };
