@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '53';
+const UI_VER = '54';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -274,7 +274,7 @@ const FURL = MF + 'set.cgi?x=InternetGatewayDevice.X_HW_Security&RequestFile=htm
 
 /* ------------------------------------------------------------ ui helpers */
 let current = 'home';
-const TITLES = { home: 'Home', devices: 'Devices', wifi: 'Wi-Fi', block: 'Blocking', tools: 'More', blocktools: 'Blocking tools' };
+const TITLES = { home: 'Home', devices: 'Devices', wifi: 'Wi-Fi', block: 'Blocking', tools: 'More', blocktools: 'Blocking tools', settings: 'Router settings', setcat: 'Router settings' };
 const views = {};
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const jget = (k, d) => { try { return JSON.parse(pref(k, '')) || d; } catch (e) { return d; } };
@@ -304,7 +304,7 @@ let navId = 0;
 function go(tab) {
   current = tab;
   const my = ++navId;
-  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === (tab === 'blocktools' ? 'tools' : tab)));
+  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === (/^(blocktools|settings|setcat)$/.test(tab) ? 'tools' : tab)));
   $('#view').classList.remove('go');
   $('#title').textContent = TITLES[tab];
   $('#sub').textContent = '';
@@ -805,7 +805,7 @@ views.wifi = async function (alive) {
     '<div class="sm" style="margin:10px 0 0">Anyone scans it with their phone camera and joins without typing the password.</div></div>' +
     '<div class="sec">Connection speed</div><div class="card pad"><div class="kv" style="border-top:0"><span>Encryption now</span><span id="encnow">Reading…</span></div><div class="sm" style="margin:8px 0 12px">Original router setting: TKIP + AES. Either button keeps your name and password, and Wi-Fi drops for a moment.</div><button class="b soft full" id="encfix">Set encryption to AES only</button><div style="margin-top:8px"><button class="b soft full" id="encback">Set back to TKIP + AES (the original)</button></div></div>' +
     '<div class="sec">Wi-Fi channel</div><div class="card pad"><div class="kv" style="border-top:0"><span>Channel setting</span><span id="chset">Reading…</span></div><div class="kv"><span>Channel in use</span><span id="chuse">…</span></div><div class="kv"><span>Mode · width · power</span><span id="chmode">…</span></div><div class="sm" style="margin:8px 0 12px">Pins channel 11, the one furthest from the neighbour network now on channel 1. Keeps 20 MHz, full power and the same mode. Wi-Fi drops for a moment. Undo puts the channel back to Auto.</div><button class="b full" id="chbest">Apply best settings</button><div style="margin-top:8px"><button class="b soft full" id="chundo">Undo (channel back to Auto)</button></div><div class="sm" style="margin:12px 0 8px">Or pick a channel only:</div><div style="display:flex;gap:8px"><button class="b soft full" data-ch="1">1</button><button class="b soft full" data-ch="6">6</button><button class="b soft full" data-ch="11">11</button><button class="b soft full" data-ch="0">Auto</button></div><div class="sm" id="chmsg" style="margin-top:10px"></div></div>' +
-    '<div class="sec">Signal now</div><div class="card pad"><div class="sm" style="margin:0 0 10px">How loudly the router hears each phone, and each neighbour network and the channel it is on. Closer to zero is louder: -40 is right next to the router, -65 good, -80 weak.</div><button class="b full" id="sigb">Read signal now</button><div style="margin-top:8px"><button class="b soft full" id="roomb">Room test (stand in the slow room, tap once)</button></div><div id="roomout" class="sm" style="margin-top:12px;white-space:pre-wrap"></div><div id="sigout" style="margin-top:12px"></div></div>' +
+    '<div class="sec">Signal now</div><div class="card pad"><div class="sm" style="margin:0 0 10px">How loudly the router hears each phone, and each neighbour network and the channel it is on. Closer to zero is louder: -40 is right next to the router, -65 good, -80 weak.</div><button class="b full" id="sigb">Read signal now</button><div id="sigout" style="margin-top:12px"></div></div>' +
     '<div class="sec">Wi-Fi mode</div><div class="card pad"><div class="sm" style="margin:0 0 12px">The router now allows the oldest, slowest Wi-Fi types (b and g) as well as n. Mode 11n only turns those off, so every phone talks the fast way. Very old devices that only know b/g will not be able to join. Wi-Fi drops for a moment. The result below is read back from the router.</div><button class="b full" id="mn">Set mode to 11n only</button><div style="margin-top:8px"><button class="b soft full" id="mundo">Undo (back to 11bgn, the original)</button></div></div>' +
     '<div class="sec">Weak signal</div><div class="card pad"><div class="kv" style="border-top:0"><span>Weak-signal switching</span><span id="covnow">Reading…</span></div><div class="sm" style="margin:8px 0 12px">A router setting (Wi-Fi Cover) that drops phones whose signal is weaker than about -79. In a far room that can cut the connection. Turn it off, then test the far room.</div><button class="b soft full" id="covoff">Turn off weak-signal switching</button><div style="margin-top:8px"><button class="b soft full" id="covon">Turn it back on</button></div></div>' +
     '<div class="sec">All networks on the router</div><div class="card">' +
@@ -893,26 +893,6 @@ views.wifi = async function (alive) {
         (nbs.length ? nbs.map((d) => row(d.n, 'ch ' + esc(d.ch) + ' · ' + (isNaN(d.r) ? '?' : d.r + ' dBm'))).join('') : '<div class="sm">None heard</div>');
     } catch (e) { out.textContent = e.message; }
     b.disabled = false; b.textContent = 'Read signal now';
-  };
-  $('#roomb').onclick = async () => {
-    const b = $('#roomb'), out = $('#roomout'); b.disabled = true; b.textContent = 'Testing… about 40 seconds';
-    const L = []; const log = (t) => { L.push(t); out.textContent = L.join('\n'); };
-    const timed = async (fn) => { const t0 = performance.now(); try { await fn(); return Math.round(performance.now() - t0); } catch (e) { return -1; } };
-    const stat = (a) => { const ok = a.filter((x) => x >= 0).sort((x, y) => x - y); return 'failed ' + (a.length - ok.length) + ' of ' + a.length + (ok.length ? ' · median ' + ok[Math.floor(ok.length / 2)] + ' ms · worst ' + ok[ok.length - 1] + ' ms' : ''); };
-    try {
-      log('UI ' + UI_VER + ' · room test · ' + new Date().toString());
-      const rt = []; for (let i = 0; i < 10; i++) { rt.push(await timed(() => api('GET', '/html/amp/wlaninfo/wlaninfo.asp', BRH))); }
-      log('Router page: ' + stat(rt));
-      const it = []; for (let i = 0; i < 10; i++) { it.push(await timed(async () => { const c = new AbortController(); const t = setTimeout(() => c.abort(), 6000); try { await fetch('https://www.gstatic.com/generate_204?' + Date.now() + i, { mode: 'no-cors', cache: 'no-store', signal: c.signal }); } finally { clearTimeout(t); } })); }
-      log('Internet (google): ' + stat(it));
-      const t0 = performance.now(); let bytes = 0, dl = 'failed';
-      try { const c = new AbortController(); const t = setTimeout(() => c.abort(), 15000); const r = await fetch('https://speed.cloudflare.com/__down?bytes=3000000&r=' + Date.now(), { cache: 'no-store', signal: c.signal }); const buf = await r.arrayBuffer(); clearTimeout(t); bytes = buf.byteLength; dl = (bytes * 8 / 1e6 / ((performance.now() - t0) / 1000)).toFixed(1) + ' Mbps (' + (bytes / 1e6).toFixed(1) + ' MB in ' + Math.round(performance.now() - t0) + ' ms)'; } catch (e) { dl = 'failed or timed out after ' + Math.round(performance.now() - t0) + ' ms'; }
-      log('Download: ' + dl);
-      let sr = ''; try { sr = await sigReport(); } catch (e) { sr = 'signal read failed: ' + e.message; }
-      log('\nRouter-side signal report:\n' + sr);
-      try { if (window.ONT && ONT.copy) ONT.copy(L.join('\n')); toast('Result copied. Paste it to me.', 5000); } catch (e) { /* ignore */ }
-    } catch (e) { log('error: ' + e.message); }
-    b.disabled = false; b.textContent = 'Room test (stand in the slow room, tap once)';
   };
   const covShow = async () => { try { const c = await coverRead(); $('#covnow').textContent = c.ok ? Object.keys(c.rec).filter((k) => k !== 'domain').map((k) => k.replace(/^x\./, '') + ' ' + c.rec[k]).join(' · ').slice(0, 160) : 'could not read'; return c; } catch (e) { $('#covnow').textContent = 'could not read'; return null; } };
   covShow();
@@ -1186,6 +1166,74 @@ async function fullScan() {
   st.textContent = 'Done. ' + R.length + ' pages, ' + Math.round(rep.length / 1024) + ' KB. Copied: paste it to me.'; b.disabled = false;
 }
 
+
+/* ------------------------------------------------------------ router settings viewer (read only) */
+const SET_CATS = [
+  { id: 'wifi', name: 'Wi-Fi', desc: 'Name, security, channel, mode, power, schedule, weak-signal switching', pages: [
+    ['/html/amp/wlanbasic/WlanBasic.asp', 'Wi-Fi basic and security'], ['/html/amp/wlanadv/WlanAdvance.asp', 'Wi-Fi advanced radio'], ['/html/amp/wificovercfg/wifiCover.asp', 'Weak-signal switching (Wi-Fi Cover)'],
+    ['/html/amp/wlaninfo/wlaninfo.asp', 'Wi-Fi status'], ['/html/amp/wifische/WlanSchedule.asp', 'Wi-Fi schedule'], ['/html/amp/common/wlan_list.asp', 'Wi-Fi networks list']] },
+  { id: 'lan', name: 'Network (LAN and DHCP)', desc: 'Router address, DHCP, reserved addresses, devices, ports', pages: [
+    ['/html/bbsp/lanaddress/lanaddress.asp', 'LAN address'], ['/html/bbsp/dhcpservercfg/dhcp2.asp', 'DHCP server'], ['/html/bbsp/dhcpinfo/dhcpinfo.asp', 'DHCP status'], ['/html/bbsp/dhcp/dhcp.asp', 'DHCP settings'],
+    ['/html/bbsp/dhcpstatic/dhcpstatic.asp', 'DHCP static'], ['/html/bbsp/dhcpstaticaddr/dhcpstaticaddress.asp', 'Reserved addresses'], ['/html/bbsp/userdevinfo/userdevinfo.asp', 'Connected devices'],
+    ['/html/bbsp/arp/arp.asp', 'ARP table'], ['/html/amp/ethinfo/ethinfo.asp', 'Ethernet ports']] },
+  { id: 'wan', name: 'Internet and DNS', desc: 'Internet connection, DNS, dynamic DNS, optical line', pages: [
+    ['/html/bbsp/wan/wan.asp', 'Internet connection (WAN)'], ['/html/bbsp/waninfo/waninfo.asp', 'Internet status'], ['/html/bbsp/dnsconfiguration/dnshosts.asp', 'DNS'], ['/html/bbsp/ddns/ddns.asp', 'Dynamic DNS'], ['/html/amp/opticinfo/opticinfo.asp', 'Optical line signal']] },
+  { id: 'filter', name: 'Filters and access control', desc: 'MAC filter, Wi-Fi MAC filter, IP filter, parental control, remote access', pages: [
+    ['/html/bbsp/macfilter/macfilter.asp', 'MAC filter (cable)'], ['/html/bbsp/wlanmacfilter/wlanmacfilter.asp', 'MAC filter (Wi-Fi)'], ['/html/bbsp/ipincoming/ipincoming.asp', 'IP filter (incoming)'], ['/html/bbsp/acl/acl.asp', 'Remote access (WAN allow list)'],
+    ['/html/bbsp/parentalctrl/parentalctrlstatus.asp', 'Parental control status'], ['/html/bbsp/parentalctrl/parentalctrlmac.asp', 'Parental control devices'], ['/html/bbsp/parentalctrl/parentalctrltemplate.asp', 'Parental control templates'],
+    ['/html/bbsp/parentalctrl/parentalctrltime.asp', 'Parental control times'], ['/html/bbsp/parentalctrl/parentalctrlurl.asp', 'Parental control web addresses']] },
+  { id: 'fw', name: 'Firewall and ports', desc: 'Port forwarding, DMZ, port triggering, UPnP', pages: [
+    ['/html/bbsp/portmapping/portmapping.asp', 'Port forwarding'], ['/html/bbsp/dmz/dmz.asp', 'DMZ'], ['/html/bbsp/porttrigger/porttrigger.asp', 'Port triggering'], ['/html/bbsp/upnp/upnp.asp', 'UPnP']] },
+  { id: 'sys', name: 'System', desc: 'Device info, LEDs, accounts, management, diagnostics', pages: [
+    ['/html/ssmp/deviceinfo/deviceinfo.asp', 'Device info'], ['/html/ssmp/ledcfg/ledcfg.asp', 'LEDs'], ['/html/ssmp/accoutcfg/account.asp', 'Accounts'], ['/html/ssmp/apm/apmcfg.asp', 'Access management'],
+    ['/html/ssmp/bss/bssinfo.asp', 'Carrier info'], ['/html/ssmp/usbftp/usbhost.asp', 'USB'], ['/html/ssmp/cfgfile/cfgfileroot.asp', 'Config file'], ['/html/bbsp/maintenance/diagnosecommon.asp', 'Diagnose']] },
+];
+let setCatId = 'wifi';
+const SECRETF = /pass|psk|key|pin$|pin_|secret|pwd|user.?name|account|token/i;
+const nice = (t) => String(t).replace(/^st/, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_/g, ' ').replace(/^X HW /, '').trim();
+async function readSettingsPage(path) {
+  const r = await api('GET', path, BRH); const body = r.body || '';
+  if (r.status !== 200 || body.length < 300 || /<title>\s*Waiting/i.test(body)) return null;
+  const sig = {}; body.replace(/function\s+(st\w+)\s*\(([^)]*)\)/g, (m, n, a) => { sig[n] = a.split(',').map((x) => x.trim()); return m; });
+  const groups = {}; const cnt = {};
+  parseObjs(body).forEach((o) => {
+    if (!/^st/.test(o.type) || o.f.length < 2) return;
+    const names = sig[o.type] || []; const hide = /PreSharedKey|WEPKey|Account|Password|Wps/i.test(o.type);
+    const rows = [];
+    o.f.forEach((v, i) => { const n = names[i] || 'field ' + (i + 1); if (i === 0 && /^InternetGatewayDevice\./.test(v)) return; if (v === '' || v === undefined) return; rows.push([nice(n), hide || SECRETF.test(n) ? '••••' : v]); });
+    if (rows.length) { const k = o.type; cnt[k] = (cnt[k] || 0) + 1; (groups[k] = groups[k] || []).push({ dom: (o.f[0] || '').replace(/^InternetGatewayDevice\./, ''), rows }); }
+  });
+  const sc = []; const SK = /Flag|UserType|Frame|menuID|Telmex|Pccw|Bjcu|^cfg|curWeb|^Max|Show|Column|Language|CurrentBin|^list$|^index|^first|^last|Cfgmode|^is[A-Z]/i; const SG = /Dns|Lease|Enable|Mode|Policy|Right|Addr|Mask|Gateway|Server|Mac|Port|Level|Ssid|Channel|Power|Name$|Time$/i;
+  body.split(/\r?\n/).forEach((l) => { const m = l.match(/^\s*var\s+(\w+)\s*=\s*(?:'([^']{0,80})'|"([^"]{0,80})"|(-?\d+))\s*;?\s*$/); if (m && !SK.test(m[1]) && SG.test(m[1])) { const v = m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4]; if (v !== '' && !SECRETF.test(m[1])) sc.push([nice(m[1]), v]); } });
+  return { groups, sc };
+}
+views.settings = async function () {
+  $('#sub').textContent = 'Read only';
+  $('#view').innerHTML = '<div class="sm" style="margin:0 8px 12px">Everything below is read straight from the router. Nothing here can change a setting. Passwords are hidden.</div><div class="card">' +
+    SET_CATS.map((c) => '<div class="row tap" data-c="' + c.id + '"><div class="grow"><div class="name">' + esc(c.name) + '</div><div class="sm">' + esc(c.desc) + '</div></div><span class="chev">›</span></div>').join('') + '</div>';
+  document.querySelectorAll('[data-c]').forEach((el) => { el.onclick = () => { setCatId = el.dataset.c; go('setcat'); }; });
+};
+views.setcat = async function (alive) {
+  const cat = SET_CATS.find((c) => c.id === setCatId) || SET_CATS[0];
+  $('#sub').textContent = cat.name;
+  $('#view').innerHTML = '<div style="margin:0 0 6px"><button class="b ghost" id="sback" style="padding-left:0">‹ All settings</button></div><div id="sc"></div><div class="sm" id="sst" style="margin:8px">Reading ' + cat.pages.length + ' pages from the router…</div>';
+  $('#sback').onclick = () => go('settings');
+  let n = 0;
+  for (const [path, label] of cat.pages) {
+    if (!alive()) return;
+    let d = null; try { d = await readSettingsPage(path); } catch (e) { d = null; }
+    n++; if ($('#sst')) $('#sst').textContent = n < cat.pages.length ? 'Reading… ' + n + ' of ' + cat.pages.length : '';
+    let html = '';
+    if (d) {
+      Object.keys(d.groups).forEach((t) => { const arr = d.groups[t]; html += '<div class="sm" style="margin:10px 0 2px;font-weight:600">' + esc(nice(t)) + (arr.length > 1 ? ' (' + arr.length + ')' : '') + '</div>' + arr.map((g, gi) => (arr.length > 1 ? '<div class="sm" style="margin:8px 0 0;opacity:.7">#' + (gi + 1) + '</div>' : '') + g.rows.map((r) => '<div class="kv"><span>' + esc(r[0]) + '</span><span style="text-align:right;word-break:break-all;max-width:60%">' + esc(r[1]) + '</span></div>').join('')).join(''); });
+      if (d.sc.length) html += '<div class="sm" style="margin:10px 0 2px;font-weight:600">Values</div>' + d.sc.map((r) => '<div class="kv"><span>' + esc(r[0]) + '</span><span style="text-align:right;word-break:break-all;max-width:60%">' + esc(r[1]) + '</span></div>').join('');
+    }
+    if (!html) html = '<div class="sm">' + (d ? 'Nothing set on this page.' : 'This router does not have this page, or it could not be read.') + '</div>';
+    const wrap = document.createElement('div'); wrap.innerHTML = '<div class="sec">' + esc(label) + '</div><div class="card pad">' + html + '</div>';
+    if ($('#sc')) $('#sc').appendChild(wrap);
+  }
+};
+
 views.tools = async function () {
   $('#view').innerHTML =
     '<div id="mm1"><div class="sec">Appearance</div><div class="card pad"><div class="segc" id="thm"><button data-v="dark">Black</button><button data-v="light">Light</button><button data-v="auto">Auto</button></div></div>' +
@@ -1197,11 +1245,12 @@ views.tools = async function () {
     '<div id="dgwrap" hidden><div style="margin:8px 0 0"><button class="b ghost" id="dback" style="padding-left:0">‹ Back</button></div>' +
     '<div class="sec">Scan everything</div><div class="card pad"><div class="sm">Read-only. One scan of the whole router: its change log, signal per device, nearby networks and every settings page (passwords hidden). Takes about a minute. The result is copied for you. Paste it to me.</div><div style="margin-top:12px"><button class="b full" id="scanall">Scan everything</button></div><div class="sm" id="scanst" style="margin-top:10px"></div></div>' +
     '<div class="card"><div class="row tap" id="btools"><div class="grow"><div class="name">Blocking tools</div><div class="sm">Filter switches, check and fix, force block, cut internet by IP</div></div><span class="chev">›</span></div></div></div>' +
-    '<div id="mm2"><div class="sec">App</div><div class="card pad"><div class="kv"><span>UI version</span><span>' + UI_VER + '</span></div><div class="kv"><span>Update check</span><span id="uistat" style="font-weight:500;font-size:13px">' + esc(pref('uiStatus', 'not checked yet')) + '</span></div>' +
+    '<div id="mm2"><div class="sec">Router settings</div><div class="card"><div class="row tap" id="rsopen"><div class="grow"><div class="name">All router settings</div><div class="sm">Wi-Fi, network, internet, filters, firewall, system. Read only.</div></div><span class="chev">›</span></div></div><div class="sec">App</div><div class="card pad"><div class="kv"><span>UI version</span><span>' + UI_VER + '</span></div><div class="kv"><span>Update check</span><span id="uistat" style="font-weight:500;font-size:13px">' + esc(pref('uiStatus', 'not checked yet')) + '</span></div>' +
     '<div style="margin-top:12px" class="seg"><button class="b soft sm2" id="chk">Check for update</button><button class="b ghost sm2" id="rst">Reset UI</button></div></div>' +
     '<div class="card"><div class="row tap" id="dopen"><div class="grow"><div class="name">Diagnostics</div><div class="sm">Bug-testing tools</div></div><span class="chev">›</span></div></div></div>';
   const showDiag = (on) => { $('#dgwrap').hidden = !on; $('#mm1').hidden = on; $('#mm2').hidden = on; $('#view').scrollTop = 0; };
   $('#btools').onclick = () => go('blocktools');
+  $('#rsopen').onclick = () => go('settings');
   $('#scanall').onclick = fullScan;
   $('#dopen').onclick = () => showDiag(true); $('#dback').onclick = () => showDiag(false);
   const markTheme = () => document.querySelectorAll('#thm button').forEach((b) => b.classList.toggle('on', b.dataset.v === pref('theme', 'dark')));
