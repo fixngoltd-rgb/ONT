@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '59';
+const UI_VER = '60';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -565,12 +565,44 @@ async function sigReport() {
   return 'UI ' + UI_VER + ' · ' + new Date().toString() + '\nFields: ' + (names.join(', ') || 'unknown') + '\n\n' + out.join('\n');
 }
 
+
+/* ---- Internet cut-off by parental control (page parentalctrlmac). Binds a device MAC to template 1, which only allows a tiny time window. Works at once, device stays on Wi-Fi. Requests copied from the router's own portal. */
+const PCM = '/html/bbsp/parentalctrl/';
+const PCR = 'RequestFile=html/bbsp/parentalctrl/parentalctrlmac.asp';
+async function pcList() {
+  const r = await api('GET', PCM + 'parentalctrlmac.asp');
+  const out = [];
+  parseObjs(r.body || '').forEach((o) => {
+    const d = (o.f[0] || '');
+    if (!/ParentalCtrl\.MAC\.\d+\.?$/.test(d)) return;
+    const mac = (o.f.find((x) => MAC_RE.test(x)) || '').toLowerCase();
+    if (mac) out.push({ domain: d.replace(/\.?$/, '.'), mac });
+  });
+  if (!out.length) { const re = /(InternetGatewayDevice\.X_HW_Security\.ParentalCtrl\.MAC\.\d+)\.?[^)]*?([0-9a-f]{2}(?::[0-9a-f]{2}){5})/gi; let m; while ((m = re.exec(r.body || ''))) out.push({ domain: m[1] + '.', mac: m[2].toLowerCase() }); }
+  return out;
+}
+async function pcBind(mac) {
+  if ((await pcList()).some((x) => x.mac === mac.toLowerCase())) return true;
+  await postForm(PCM + 'add.cgi?x=InternetGatewayDevice.X_HW_Security.ParentalCtrl.MAC&' + PCR, { 'x.MACAddress': mac.toLowerCase(), 'x.Description': 'Blocked', 'x.TemplateInst': '1' });
+  await sleep(1200);
+  return (await pcList()).some((x) => x.mac === mac.toLowerCase());
+}
+async function pcUnbind(mac) {
+  let n = 0;
+  for (let i = 0; i < 4; i++) {
+    const e = (await pcList()).find((x) => x.mac === mac.toLowerCase()); if (!e) break;
+    await postForm(PCM + 'del.cgi?' + PCR, { [e.domain]: '' }); await sleep(1200); n++;
+  }
+  return n;
+}
+
 async function unblockAny(mac) {
   const key = mac.toLowerCase(); let did = false;
   const w = await loadWBlocked();
   for (const e of w.list.filter((x) => x.mac === key)) { await wRemove(e.domain); did = true; await sleep(700); }
   const l = await loadBlocked().catch(() => []);
   if (l.some((x) => x.mac === key)) { await unblockMac(mac); did = true; }
+  try { if (await pcUnbind(mac)) did = true; } catch (e) { /* optional */ }
   if (!did) throw new Error('That MAC is not in either filter list');
 }
 async function blockDevice(mac, wireless) {
@@ -583,7 +615,8 @@ async function blockDevice(mac, wireless) {
       if (!(await loadWBlocked()).list.some((x) => x.mac === mac.toLowerCase())) { const r = await wAdd(mac); wOk = r.ok; } else wOk = true;
       await sleep(1200); const w2 = await loadWBlocked(); wOk = w2.list.some((x) => x.mac === mac.toLowerCase()); wOn = w2.st.on;
     } catch (e) { /* reported below */ }
-    return { ok: wOk, on: wOk && wOn, cable: false, wifi: wOk && wOn };
+    let pcOk = false; try { pcOk = await pcBind(mac); } catch (e) { /* reported below */ }
+    return { ok: wOk || pcOk, on: (wOk && wOn) || pcOk, cable: false, wifi: wOk && wOn, pc: pcOk };
   }
   const st = filterState((await api('GET', MF + 'macfilter.asp')).body);
   if (!(st.on && st.mode === '0')) await postForm(FURL, { 'x.MacFilterPolicy': '0', 'x.MacFilterRight': '1' });
@@ -777,15 +810,14 @@ function deviceSheet(d, isBlocked, dn) {
       const key = d.mac.toLowerCase();
       if (blocked) {
         await unblockAny(d.mac);
-        try { if (d.ip) await ipUncut(d.ip); } catch (e) { /* firewall rule is optional */ }
         const t = jget('timers', {}); delete t[key]; jset('timers', t);
         closeSheet(); toast('Unblocked'); go('devices');
       } else {
         const r = await blockDevice(d.mac, isWireless(d));
         if (r.ok && dur) { const t = jget('timers', {}); t[key] = Date.now() + dur * 3600000; jset('timers', t); }
-        let cut = null; if (r.ok && r.on && d.ip) { act.textContent = 'Cutting its internet…'; try { cut = await ipCut(d.ip, () => {}); } catch (e) { cut = { ok: false, err: e.message }; } }
+        const cut = null;
         closeSheet();
-        toast(!(r.ok && r.on) ? (r.ok ? 'Added, but the filter is still off' : 'The router did not accept it') : cut && cut.ok ? 'Blocked, and its internet is cut at the router firewall' : cut && cut.undone ? 'Blocked, but the internet cut was undone because your phone lost internet' : isWireless(d) ? 'Blocked. If it is on Wi-Fi now it may stay on until you tap Kick off now.' : 'Blocked', 7000);
+        toast(!(r.ok && r.on) ? (r.ok ? 'Added, but the filter is still off' : 'The router did not accept it') : r.pc ? 'Blocked. Its internet is cut now. It may still show as connected to Wi-Fi.' : 'Blocked in the Wi-Fi filter only. Internet cut-off (parental control) was not accepted, so a connected device stays online.', 7000);
         go('devices');
       }
     } catch (e) { toast(e.message); act.disabled = false; }
@@ -990,7 +1022,7 @@ views.block = async function (alive) {
     const mac = $('#mac').value.trim();
     if (!MAC_RE.test(mac)) return toast('That is not a valid MAC address');
     const b = $('#add'); b.disabled = true; b.textContent = 'Working…';
-    try { const r = await blockDevice(mac, true); toast(r.ok && r.on ? 'Blocked. A connected device stays on until Wi-Fi restarts.' : r.ok ? 'Added, but the filter is off' : 'The router did not accept it', 5000); go('block'); } catch (e) { toast(e.message); b.disabled = false; b.textContent = 'Block'; }
+    try { const r = await blockDevice(mac, true); toast(r.ok && r.on ? (r.pc ? 'Blocked. Internet cut now.' : 'Blocked in the Wi-Fi filter only; internet cut-off not accepted.') : r.ok ? 'Added, but the filter is off' : 'The router did not accept it', 5000); go('block'); } catch (e) { toast(e.message); b.disabled = false; b.textContent = 'Block'; }
   };
   const ra = $('#reapply');
   if (ra) ra.onclick = async () => {
@@ -1017,7 +1049,7 @@ views.blocktools = async function (alive) {
   $('#view').innerHTML =
     '<div class="card pad"><h2>Check blocking</h2><div class="sm">Checks that the filter is really on, switches it on if it isn\'t, and shows whether any blocked device is still on Wi-Fi.</div><div style="margin-top:12px"><button class="b full" id="chk2">Check and fix blocking</button></div><div style="margin-top:8px"><button class="b soft full" id="force">Force block (tries every fix)</button></div><div id="chkout" style="margin-top:12px" hidden></div></div>' +
     '<div class="card pad"><h2>Try one method at a time</h2><div class="sm">Pick a device that is NOT the phone you are holding, apply one method, then test internet on that other phone. The result lists what the router now holds. If something fails, the full detail is copied for you.</div><select class="pv" id="mdev" style="width:100%;margin-top:10px"></select>' +
-    '<div style="margin-top:10px"><button class="b full" id="ma">A: Wi-Fi filter only</button></div><div style="margin-top:8px"><button class="b full" id="mb">B: Firewall cut, both directions</button></div><div style="margin-top:8px"><button class="b full" id="mc">A + B together</button></div><div style="margin-top:8px"><button class="b soft full" id="mu">Undo everything for this device</button></div><div class="sm" id="mout" style="margin-top:12px;white-space:pre-wrap"></div></div>' +
+    '<div style="margin-top:10px"><button class="b full" id="ma">A: Wi-Fi filter only</button></div><div style="margin-top:8px"><button class="b full" id="md">Internet cut-off (parental control)</button></div><div style="margin-top:8px"><button class="b soft full" id="mu">Undo everything for this device</button></div><div class="sm" id="mout" style="margin-top:12px;white-space:pre-wrap"></div></div>' +
     '<div class="card pad"><h2>Cut internet by IP</h2><div class="sm">Second method. Uses the router firewall, so it works even when the Wi-Fi filter is ignored. The device stays connected but gets no internet. If your own phone loses internet because of it, the app undoes it by itself.</div><div style="margin-top:12px"><button class="b full" id="ipcut">Cut internet for blocked devices</button></div><div id="ipout" style="margin-top:12px" hidden></div><div id="iprules"></div></div>' +
     '<div class="card pad"><h2>Wi-Fi filter</h2>' + sw('wsw', modeOf(wst)) +
     '<div class="sm" style="margin-top:12px">This is the one that blocks phones and laptops on Wi-Fi. Blocklist: listed devices are cut off. Allowlist: only listed devices get in, so be careful.</div></div>' +
@@ -1141,6 +1173,7 @@ views.blocktools = async function (alive) {
     run('#ma', async (d, log) => { const r = await blockDevice(d.mac, true); log('Wi-Fi filter: ' + (r.ok ? 'added' : 'router did not accept it') + ', filter ' + (r.on ? 'on' : 'off')); });
     run('#mb', async (d, log) => { const r = await ipCut(d.ip, log); log(r.ok ? 'Firewall cut applied' : r.undone ? 'Undone: your own phone lost internet' : 'Not applied'); });
     run('#mc', async (d, log) => { const r = await blockDevice(d.mac, true); log('Wi-Fi filter: ' + (r.ok ? 'added' : 'not accepted')); const c = await ipCut(d.ip, log); log(c.ok ? 'Firewall cut applied' : c.undone ? 'Undone: your own phone lost internet' : 'Firewall cut not applied'); });
+    run('#md', async (d, log) => { const ok = await pcBind(d.mac); log('Parental control cut: ' + (ok ? 'applied' : 'router did not accept it')); });
     run('#mu', async (d, log) => { try { await unblockAny(d.mac); log('Removed from the Wi-Fi/cable filter'); } catch (e) { log('Not in a filter list'); } const n = await ipUncut(d.ip || ''); log('Firewall rules removed: ' + n); });
   })();
   $('#ipcut').onclick = async () => {
