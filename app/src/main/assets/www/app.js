@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '58';
+const UI_VER = '59';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -625,13 +625,25 @@ async function ipCut(ip, log) {
     if (had.some((x) => (dir === 'Upstream') === /up/i.test(x.dir))) continue;
     const cur = await ipLoad(); const used = cur.rules.filter((x) => (dir === 'Upstream') === /up/i.test(x.dir)).map((x) => +x.prio); let pr = 1; while (used.includes(pr)) pr++;
     log('Adding ' + dir + ' Drop rule for ' + ip + ' (priority ' + pr + ')');
-    await postForm(IPF + 'add.cgi?x=InternetGatewayDevice.X_HW_Security.IpFilterIn&' + IPFR, ipRuleF(dir, ip, pr)); log('Router replied: HTTP ' + (lastWrite ? lastWrite.status + ' ' + lastWrite.reply.slice(0, 160) : '?')); await sleep(1500);
-    const after = await ipLoad(); const mine = after.rules.find((x) => ipMine(x, ip) && (dir === 'Upstream') === /up/i.test(x.dir) && !cur.rules.some((y) => y.domain === x.domain));
+    let slow = false;
+    try { await postForm(IPF + 'add.cgi?x=InternetGatewayDevice.X_HW_Security.IpFilterIn&' + IPFR, ipRuleF(dir, ip, pr)); log('Router replied: HTTP ' + (lastWrite ? lastWrite.status + ' ' + lastWrite.reply.slice(0, 160) : '?')); }
+    catch (e) { slow = true; log('The router did not answer in 10 s (' + String(e.message).slice(0, 80) + '). It may still be applying the rule. Waiting up to 45 s and checking…'); }
+    await sleep(1500);
+    let after = null, mine = null;
+    for (let t = 0; t < (slow ? 9 : 1); t++) {
+      try { after = await ipLoad(); mine = after.rules.find((x) => ipMine(x, ip) && (dir === 'Upstream') === /up/i.test(x.dir) && !cur.rules.some((y) => y.domain === x.domain)); } catch (e) { after = null; }
+      if (mine || !slow) break; await sleep(5000);
+    }
     if (mine) { added.push(mine); log(dir + ' rule saved: ' + mine.f.join(' | ').slice(0, 160)); } else log(dir + ' rule: the router did not take it. Reply: ' + (lastWrite ? lastWrite.reply : ''));
   }
   if (!added.length && !had.length) return { ok: false };
   let st = await ipLoad();
-  if (!st.on) { await ipFirewall(true); await sleep(2500); st = await ipLoad(); log('Firewall now ' + (st.on ? 'on' : 'still off')); }
+  if (!st.on) {
+    try { await ipFirewall(true); } catch (e) { log('Firewall switch: the router was slow to answer. Checking…'); }
+    await sleep(2500);
+    for (let t = 0; t < 8; t++) { try { st = await ipLoad(); } catch (e) { /* router busy */ } if (st.on) break; await sleep(4000); }
+    log('Firewall now ' + (st.on ? 'on' : 'still off'));
+  }
   if (base) {
     const after = await netOk();
     if (!after) {
