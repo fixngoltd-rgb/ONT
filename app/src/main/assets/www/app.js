@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '46';
+const UI_VER = '47';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -1101,34 +1101,48 @@ const SCAN = [
   '/html/ssmp/devmanage/devmanage.asp', '/html/ssmp/accoutcfg/accountcfg.asp', '/html/ssmp/syslog/syslog.asp', '/html/ssmp/time/time.asp',
 ];
 // Walks the router's pages (menu first, then every page those pages link to) and reports everything that could block or cut off a device.
+async function chgLogText() {
+  const r = await api('GET', '/html/ssmp/userlog/normallogview.asp', BRH); const body = (r.body || '').replace(/&#40;/g, '(').replace(/&#41;/g, ')').replace(/&#58;/g, ':');
+  const lines = Array.from(new Set(body.split(/\r?\n/).map((x) => x.trim()).filter((x) => /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[/.test(x))));
+  const cfg = lines.filter((x) => /操作类型|OperType|Operation/i.test(x)); const mac = cfg.filter((x) => /MacFilter/i.test(x)); const rest = cfg.filter((x) => !/MacFilter/i.test(x));
+  const other = lines.filter((x) => !cfg.includes(x) && /reboot|restart|reset|restore|factory|upgrade|default|重启|复位|恢复|升级|出厂|断电|power/i.test(x));
+  const ips = {}; cfg.forEach((x) => { const m = /\((\d+\.\d+\.\d+\.\d+)\)/.exec(x); if (m) ips[m[1]] = (ips[m[1]] || 0) + 1; });
+  return 'Log lines: ' + lines.length + ' · setting changes: ' + cfg.length + ' (blocking: ' + mac.length + ') · from: ' + Object.keys(ips).map((k) => k + ' x' + ips[k]).join(', ') + '\n\n--- setting changes except blocking ---\n' + (rest.join('\n') || '(none)') + '\n\n--- reboot / reset / upgrade lines ---\n' + (other.slice(0, 80).join('\n') || '(none)') + '\n\n--- first 12 and last 12 log lines ---\n' + lines.slice(0, 12).concat(['...'], lines.slice(-12)).join('\n');
+}
+// One scan of everything: change log, signal per device, neighbour networks, then every settings page of the router (passwords hidden).
 async function fullScan() {
-  const b = $('#fscan'), st = $('#fscst'); b.disabled = true; const R = []; const seen = new Set(); const queue = [];
-  const add = (p) => { p = '/' + String(p).replace(/^\/+/, '').split('?')[0]; if (/\.(asp|html?)$/i.test(p) && !seen.has(p) && !/GetRandCount|GetLanUser|refreshTime|logout|reboot|restore|upgrade|reset/i.test(p)) { seen.add(p); queue.push(p); } };
-  ['/', '/frame.asp', '/index.asp', '/menu.asp', '/html/ssmp/common/menu.asp', '/html/ssmp/common/menu.html', '/html/ssmp/mainpage/mainpage.asp'].forEach(add);
+  const b = $('#scanall'), st = $('#scanst'); b.disabled = true; const R = []; const seen = new Set(); const queue = [];
+  const add = (p) => { p = '/' + String(p).replace(/^\/+/, '').split('?')[0]; if (/\.(asp|html?)$/i.test(p) && !seen.has(p) && !/GetRandCount|GetLanUser|refreshTime|logout|reboot|restore|upgrade|reset|normallogview|syslog/i.test(p)) { seen.add(p); queue.push(p); } };
+  ['/html/amp/wlanbasic/WlanBasic.asp', '/html/amp/wlanadv/WlanAdvance.asp', '/html/amp/wificovercfg/wifiCover.asp', '/html/amp/wlaninfo/wlaninfo.asp', '/html/ssmp/deviceinfo/deviceinfo.asp', '/html/bbsp/dhcpservercfg/dhcp2.asp', '/html/bbsp/lanaddress/lanaddress.asp', '/html/bbsp/wan/wan.asp', '/html/bbsp/macfilter/macfilter.asp', '/html/bbsp/wlanmacfilter/wlanmacfilter.asp', '/html/bbsp/ipincoming/ipincoming.asp', '/frame.asp'].forEach(add);
   SCAN.forEach(add);
-  const KEY = /cgi|addParameter|setAction|SpecPara|new\s+st\w+\(|Form\./;
-  const BLK = /block|deny|forbid|reject|kick|isolat|InternetAccess|AccessRight|AccessCtrl|BlackList|blacklist|WhiteList|MacFilter|DevAccess|Offline|StopNet|netctrl|禁止|拒绝|黑名单|上网/i;
-  const hits = []; let n = 0;
+  const KEEP = /new\s+st\w+\(|^\s*var\s+\w+\s*=\s*(new\s|\d|'|")|^\s*\w+\s*=\s*new\s+st|enableFilter|Mode\s*=/;
+  const SKIP = /function\s|language\[|stTableTileInfo|^\s*this\.|\.css|<td|<input|<script/;
+  const SECRET = /PreSharedKey|WEPKey|WpsPin|pass(word)?|PPPoE|X_HW_Web|AccountInfo|stAccount|Username|UserName/i;
+  const mask = (l) => SECRET.test(l) ? l.replace(/("[^"]*",\s*)("[^"]*")/g, (m, p1, p2) => p1 + '"***"').slice(0, 160) + '   [values hidden]' : l;
+  let n = 0, errs = 0;
+  let head = 'UI ' + UI_VER + ' · ' + new Date().toString() + '\n';
+  const sect = [];
+  try { st.textContent = 'Reading the router change log…'; sect.push('=== ROUTER CHANGE LOG ===\n' + await chgLogText()); } catch (e) { sect.push('=== ROUTER CHANGE LOG ===\nerror: ' + e.message); }
+  try { st.textContent = 'Reading signal per device…'; sect.push('=== SIGNAL AND SPEED PER DEVICE (router side, 3 reads) ===\n' + await sigReport()); } catch (e) { sect.push('=== SIGNAL ===\nerror: ' + e.message); }
+  try { st.textContent = 'Reading nearby networks…'; const r = await api('POST', '/html/amp/wlaninfo/getneighbourAPinfo.asp', Object.assign({}, BRH, FORM), ''); sect.push('=== NEARBY WI-FI NETWORKS ===\n' + (r.body || '').trim().slice(0, 3000)); } catch (e) { sect.push('=== NEARBY ===\nerror: ' + e.message); }
   try {
-    while (queue.length && n < 160) {
-      const p = queue.shift(); n++; st.textContent = 'Page ' + n + ' (' + queue.length + ' queued): ' + p;
-      let r; try { r = await api('GET', p, BRH); } catch (e) { continue; }
+    while (queue.length && n < 120) {
+      const p = queue.shift(); n++; st.textContent = 'Settings page ' + n + ' (' + queue.length + ' to go)';
+      let r; try { r = await api('GET', p, BRH); } catch (e) { errs++; continue; }
       const body = r.body || '';
       if (r.status !== 200 || body.length < 300 || /<title>\s*Waiting/i.test(body)) continue;
       body.replace(/["'(=]\s*((?:\/)?html\/[A-Za-z0-9_\/.-]+\.(?:asp|html?))/g, (m, x) => { add(x); return m; });
-      const L = body.split(/\r?\n/); const keep = []; 
-      L.forEach((l, i) => { const t = l.trim(); if (t.length < 3 || /language\[|_language\.|\.css|\.js"/i.test(t)) return; if (BLK.test(t)) hits.push(p + ':' + (i + 1) + ': ' + t.slice(0, 220)); else if (KEY.test(t)) keep.push(t.slice(0, 200)); });
-      R.push('## ' + p + ' [' + body.length + ' bytes]\n' + keep.slice(0, 40).join('\n'));
-      await sleep(120);
+      const keep = []; body.split(/\r?\n/).forEach((l, i) => { const t = l.trim(); if (t.length > 2 && KEEP.test(t) && !SKIP.test(t)) keep.push((i + 1) + ': ' + mask(t).slice(0, 1500)); });
+      R.push('## ' + p + ' [' + body.length + ' bytes]\n' + keep.slice(0, 80).join('\n'));
+      await sleep(100);
     }
   } catch (e) { R.push('Stopped: ' + (e.message || e)); }
-  const rep = 'UI ' + UI_VER + ' · whole router scan · ' + n + ' pages read, ' + seen.size + ' found\n\n=== LINES ABOUT BLOCKING / DENY / ACCESS (' + hits.length + ') ===\n' + hits.slice(0, 400).join('\n') + '\n\n=== PAGES ===\n' + R.join('\n\n');
+  const rep = head + '\n' + sect.join('\n\n') + '\n\n=== EVERY SETTINGS PAGE (' + R.length + ' pages) ===\n' + R.join('\n\n');
   try { if (window.ONT && ONT.copy) ONT.copy(rep); } catch (e) { /* ignore */ }
-  st.textContent = 'Done. ' + n + ' pages, ' + hits.length + ' blocking-related lines. Copied: paste it to me.'; b.disabled = false;
+  st.textContent = 'Done. ' + R.length + ' pages, ' + Math.round(rep.length / 1024) + ' KB. Copied: paste it to me.'; b.disabled = false;
 }
 
 views.tools = async function () {
-  const canCapture = window.ONT && typeof ONT.openCapture === 'function';
   $('#view').innerHTML =
     '<div id="mm1"><div class="sec">Appearance</div><div class="card pad"><div class="segc" id="thm"><button data-v="dark">Black</button><button data-v="light">Light</button><button data-v="auto">Auto</button></div></div>' +
     '<div class="sec">Router</div><div class="card pad">' +
@@ -1136,278 +1150,23 @@ views.tools = async function () {
     '<label>Username</label><input class="pv" id="user" value="' + esc(pref('user', 'root')) + '" autocapitalize="off">' +
     '<label>Password</label><input class="pv" id="pass" type="password" value="' + esc(pref('pass', 'admin')) + '">' +
     '<div style="margin-top:16px"><button class="b full" id="save">Save</button></div></div></div>' +
-    '<div id="dgwrap" hidden><div style="margin:8px 0 0"><button class="b ghost" id="dback" style="padding-left:0">‹ Back</button></div><div class="sm" style="margin:0 6px 4px">Bug-testing tools for sending me results. Most only read. The two filter diagnose tools briefly add a test entry to the router\'s filter and remove it.</div>' +
-    '<div class="sec">Wi-Fi signal and speed per device</div><div class="card pad"><div class="sm">Read-only. Shows the signal and link speed the router sees for every device on Wi-Fi. Run it while standing in the far room with the TV on. It reads three times, 4 seconds apart, and copies the result.</div><div style="margin-top:12px"><button class="b full" id="sigr">Run signal report</button></div><pre class="pv" id="sigo" hidden style="margin-top:12px"></pre></div>' +
-    '<div class="sec">Wi-Fi settings dump</div><div class="card pad"><div class="sm">Read-only. Reads every Wi-Fi, LAN and DHCP setting page in full (passwords hidden) so I can compare them with the earlier capture. Takes under a minute. Copy the result and send it to me.</div><div style="margin-top:12px"><button class="b soft full" id="wdump">Dump Wi-Fi settings</button></div><div class="sm" id="wdst" style="margin-top:8px"></div><pre class="pv" id="wdout" hidden></pre><button class="b ghost sm2" id="wdcp" hidden>Copy result</button></div>' +
-    '<div class="sec">IP filter details</div><div class="card pad"><div class="sm">Read-only. Reads how the router\'s IP filter (firewall) page adds a rule, so I can build a block that cuts a device off even while it is connected. The result is copied for you. Paste it to me.</div><div style="margin-top:12px"><button class="b soft full" id="ipcol">Collect IP filter details</button></div><pre class="pv" id="ipout" hidden></pre></div>' +
-    '<div class="sec">Wi-Fi air report</div><div class="card pad"><div class="sm">Read-only. Reads which devices are on Wi-Fi with their signal and speed, and which other Wi-Fi networks are nearby on which channel. Copy the result and send it to me.</div><div style="margin-top:12px"><button class="b soft full" id="aircol">Collect Wi-Fi air report</button></div><pre class="pv" id="airout" hidden></pre><button class="b ghost sm2" id="aircp" hidden>Copy result</button></div>' +
-    '<div class="sec">Blocking tools</div><div class="card pad"><div class="sm">Filter switches, Check and fix, Force block, cut internet by IP.</div><div style="margin-top:12px"><button class="b soft full" id="btools">Open blocking tools</button></div></div>' +
-    '<div class="sec">Scan whole router</div><div class="card pad"><div class="sm">Read-only. Walks every page of the router, lists every way it can block or cut off a device, and records the exact request each one sends. Takes a few minutes. The result is copied for you.</div><div style="margin-top:12px"><button class="b full" id="fscan">Scan whole router</button></div><div class="sm" id="fscst" style="margin-top:10px"></div></div>' +
-    '<div class="sec">Add more features</div><div class="card pad"><div class="sm">Opens the router\'s original pages in here and records what each button sends, so I can build it. Passwords are hidden in the log.</div>' +
-    '<div style="margin-top:14px"><button class="b soft full" id="cap">' + (canCapture ? 'Record from the old portal' : 'Needs the latest app install') + '</button></div>' +
-    '<div style="margin-top:10px"><button class="b soft full" id="scan">Scan router pages</button></div><pre class="pv" id="scanout" hidden></pre><button class="b ghost sm2" id="scancp" hidden>Copy result</button></div>' +
-    '<div class="sec">Collect router details</div><div class="card pad"><div class="sm">Reads the router\'s own pages for DHCP, DNS, WAN, guest Wi-Fi, port forwarding and more, and pulls out the request names they use. Takes about a minute. Copy the result and send it to me.</div><div style="margin-top:12px"><button class="b soft full" id="col">Collect</button></div><div class="sm" id="colst" style="margin-top:10px"></div><pre class="pv" id="colout" hidden></pre><button class="b ghost sm2" id="colcp" hidden>Copy result</button></div>' +
-    '<div class="sec">Router change log</div><div class="card pad"><div class="sm">Read-only. The router keeps its own list of every setting change and which device made it, plus reboots, resets and upgrades. This shows everything except the blocking entries, and it is copied for you.</div><div style="margin-top:12px"><button class="b full" id="chglog">Read the router change log</button></div><pre class="pv" id="chgout" hidden style="margin-top:12px"></pre></div>' +
-    '<div class="sec">Router logs report</div><div class="card pad"><div class="sm">Reads the router\'s own log pages to see if they record devices joining or leaving. Copy the result and send it to me.</div><div style="margin-top:12px"><button class="b soft full" id="logcol">Collect router logs</button></div><pre class="pv" id="logout" hidden></pre><button class="b ghost sm2" id="logcp" hidden>Copy result</button></div>' +
-    '<div class="sec">DNS report</div><div class="card pad"><div class="sm">Reads the DNS parts of the DHCP and WAN pages so I can build a DNS setting.</div><div style="margin-top:12px"><button class="b soft full" id="dnscol">Collect DNS details</button></div><pre class="pv" id="dnsout" hidden></pre><button class="b ghost sm2" id="dnscp" hidden>Copy result</button></div>' +
-    '<div class="sec">Instant cut-off report</div><div class="card pad"><div class="sm">Reads the router\'s parental control, IP filter and related pages to find a way to cut a device off immediately. Copy the result and send it to me.</div><div style="margin-top:12px"><button class="b soft full" id="kcol">Collect</button></div><div class="sm" id="kst" style="margin-top:10px"></div><pre class="pv" id="kout" hidden></pre><button class="b ghost sm2" id="kcp" hidden>Copy result</button></div>' +
-    '<div class="sec">Wi-Fi filter diagnose</div><div class="card pad"><div class="sm">Tries adding a test MAC to the Wi-Fi filter in several forms, shows the router\'s answer for each, then removes the test entries. Copy the result and send it to me.</div><div style="margin-top:12px"><button class="b soft full" id="wdiag">Run Wi-Fi filter diagnose</button></div><pre class="pv" id="wdout" hidden></pre><button class="b ghost sm2" id="wdcp" hidden>Copy result</button></div>' +
-    '<div class="sec">Diagnose</div><div class="card pad"><div class="sm">Tries the filter switch several ways and reports which the router accepts.</div><div style="margin-top:12px"><button class="b soft full" id="diag">Run filter diagnose</button></div><pre class="pv" id="diagout" hidden></pre><button class="b ghost sm2" id="diagcp" hidden>Copy result</button></div>' +
-    '<div class="card pad"><h2>Raw request</h2>' +
-    '<input class="pv" id="rp" value="/html/bbsp/common/GetLanUserDevInfo.asp" autocapitalize="off">' +
-    '<div class="seg" style="margin-top:10px"><select id="rm" style="width:auto"><option>POST</option><option>GET</option></select>' +
-    '<button class="b" id="rs">Send</button><button class="b soft" id="rc">Copy</button></div>' +
-    '<textarea class="pv" id="rb" placeholder="Body (POST): a=1&b=2" style="margin-top:10px"></textarea><pre class="pv" id="out">—</pre></div>' +
-    '<div class="sec">Wi-Fi schedule report</div><div class="card pad"><div class="sm">Read-only. Collects how the router\'s Wi-Fi schedule page works.</div><div style="margin-top:12px"><button class="b soft full" id="schcol">Collect schedule details</button></div><pre class="pv" id="schout" hidden></pre><button class="b ghost sm2" id="schcp" hidden>Copy result</button></div></div>' +
+    '<div id="dgwrap" hidden><div style="margin:8px 0 0"><button class="b ghost" id="dback" style="padding-left:0">‹ Back</button></div>' +
+    '<div class="sec">Scan everything</div><div class="card pad"><div class="sm">Read-only. One scan of the whole router: its change log, signal per device, nearby networks and every settings page (passwords hidden). Takes about a minute. The result is copied for you. Paste it to me.</div><div style="margin-top:12px"><button class="b full" id="scanall">Scan everything</button></div><div class="sm" id="scanst" style="margin-top:10px"></div></div>' +
+    '<div class="card"><div class="row tap" id="btools"><div class="grow"><div class="name">Blocking tools</div><div class="sm">Filter switches, check and fix, force block, cut internet by IP</div></div><span class="chev">›</span></div></div></div>' +
     '<div id="mm2"><div class="sec">App</div><div class="card pad"><div class="kv"><span>UI version</span><span>' + UI_VER + '</span></div><div class="kv"><span>Update check</span><span id="uistat" style="font-weight:500;font-size:13px">' + esc(pref('uiStatus', 'not checked yet')) + '</span></div>' +
     '<div style="margin-top:12px" class="seg"><button class="b soft sm2" id="chk">Check for update</button><button class="b ghost sm2" id="rst">Reset UI</button></div></div>' +
     '<div class="card"><div class="row tap" id="dopen"><div class="grow"><div class="name">Diagnostics</div><div class="sm">Bug-testing tools</div></div><span class="chev">›</span></div></div></div>';
-  $('#sigr').onclick = async () => {
-    const b = $('#sigr'), o = $('#sigo'); b.disabled = true; o.hidden = false; o.textContent = 'Reading…';
-    try { const t = await sigReport(); o.textContent = t; try { if (window.ONT && ONT.copy) ONT.copy(t); } catch (e) { /* ignore */ } toast('Copied. Paste it to me.', 5000); } catch (e) { o.textContent = 'Error: ' + e.message; }
-    b.disabled = false;
-  };
-  $('#wdump').onclick = async () => {
-    const b = $('#wdump'), out = $('#wdout'), st = $('#wdst'); b.disabled = true; out.hidden = false; out.textContent = ''; let rep = 'UI ' + UI_VER + ' · ' + new Date().toString() + '\n\n';
-    const pages = ['/html/amp/wlanbasic/WlanBasic.asp', '/html/amp/wlanadv/WlanAdvance.asp', '/html/amp/wlaninfo/wlaninfo.asp', '/html/amp/wificovercfg/wifiCover.asp', '/html/amp/wificoverinfo/wlancoverinfo.asp', '/html/amp/wifische/WlanSchedule.asp', '/html/bbsp/wlanmacfilter/wlanmacfilter.asp', '/html/bbsp/macfilter/macfilter.asp', '/html/amp/ethinfo/ethinfo.asp', '/html/bbsp/dhcpservercfg/dhcp2.asp', '/html/bbsp/lanaddress/lanaddress.asp', '/html/ssmp/deviceinfo/deviceinfo.asp'];
-    const KEEP = /new\s+st\w+\(|^\s*var\s+\w+\s*=\s*(new\s|\d|'|")|^\s*\w+\s*=\s*new\s+st|wlanSchecuelEnable|enableFilter|Mode\s*=/;
-    const SKIP = /function\s|language\[|stTableTileInfo|^\s*this\.|\.css|<td|<input|<script/;
-    const mask = (l) => l.replace(/(stPreSharedKey\([^)]*?",\s*")[^"]*"/g, '$1***"').replace(/(stWEPKey\([^)]*?",\s*")[^"]*"/g, '$1***"').replace(/(stWpsPin\("[^"]*","[^"]*",")[^"]*"/g, '$1***"');
-    for (const p of pages) {
-      st.textContent = 'Reading ' + p;
-      try {
-        const r = await api('GET', p, BRH); const keep = [];
-        (r.body || '').split(/\r?\n/).forEach((l, i) => { if (KEEP.test(l) && !SKIP.test(l)) keep.push((i + 1) + ': ' + mask(l.trim()).slice(0, 1800)); });
-        rep += '## ' + p + ' [' + r.status + ', ' + (r.body || '').length + ' bytes]\n' + keep.slice(0, 120).join('\n') + '\n\n';
-      } catch (e) { rep += '## ' + p + ' error: ' + e.message + '\n\n'; }
-      out.textContent = rep;
-    }
-    st.textContent = 'Done. Tap Copy result.'; b.disabled = false; const cp = $('#wdcp'); cp.hidden = false; cp.onclick = () => copyText(rep);
-  };
-  $('#aircol').onclick = async () => {
-    const b = $('#aircol'), out = $('#airout'); b.disabled = true; out.hidden = false; out.textContent = 'Reading…'; let rep = 'UI ' + UI_VER + ' · ' + new Date().toString() + '\n\n';
-    for (const p of ['/html/amp/wlaninfo/getassociateddeviceinfo.asp', '/html/amp/wlaninfo/getneighbourAPinfo.asp', '/html/amp/wlaninfo/getradar.asp']) {
-      for (const m of ['POST', 'GET']) {
-        try {
-          const r = await api(m, p, Object.assign({}, BRH, m === 'POST' ? FORM : {}), m === 'POST' ? '' : undefined);
-          const body = plain(r.body || '').replace(/\s+/g, ' ').slice(0, 3500);
-          rep += '## ' + m + ' ' + p + ' [' + r.status + ', ' + (r.body || '').length + ' bytes]\n' + body + '\n\n';
-          if ((r.body || '').length > 60) break;
-        } catch (e) { rep += '## ' + m + ' ' + p + ' error: ' + e.message + '\n\n'; }
-      }
-      out.textContent = rep;
-    }
-    b.disabled = false; const cp = $('#aircp'); cp.hidden = false; cp.onclick = () => copyText(rep);
-  };
-  $('#ipcol').onclick = async () => {
-    const b = $('#ipcol'), out = $('#ipout'); b.disabled = true; out.hidden = false; out.textContent = 'Reading…'; let rep = 'UI ' + UI_VER + '\n';
-    for (const p of ['/html/bbsp/ipincoming/ipincoming.asp', '/html/bbsp/ipoutgoing/ipoutgoing.asp', '/html/bbsp/wlanmacfilter/wlanmacfilter.asp']) {
-      try {
-        const r = await api('GET', p, BRH); const L = (r.body || '').split(/\r?\n/); const keep = [];
-        L.forEach((l, i) => { if (/addParameter|setAction|add\.cgi|set\.cgi|del\.cgi|<option|<select|Action|Policy|Direction|Priority|ipFilterIn|length\s*>=|stFilterIn\(|new\s+stSpecPara|x\.|X_HW_Security/.test(l) && !/appTemps|language\[|\.css|stTableTileInfo/.test(l)) keep.push((i + 1) + ': ' + l.trim().slice(0, 300)); });
-        rep += '## ' + p + ' [' + r.status + ', ' + (r.body || '').length + ' bytes]\n' + keep.slice(0, 140).join('\n') + '\n\n';
-      } catch (e) { rep += '## ' + p + ' error: ' + e.message + '\n\n'; }
-      out.textContent = rep;
-    }
-    try { if (window.ONT && ONT.copy) ONT.copy(rep); toast('Copied. Paste it to me.', 5000); } catch (e) {}
-    b.disabled = false;
-  };
   const showDiag = (on) => { $('#dgwrap').hidden = !on; $('#mm1').hidden = on; $('#mm2').hidden = on; $('#view').scrollTop = 0; };
   $('#btools').onclick = () => go('blocktools');
-  $('#fscan').onclick = fullScan;
+  $('#scanall').onclick = fullScan;
   $('#dopen').onclick = () => showDiag(true); $('#dback').onclick = () => showDiag(false);
-  const SCH = '/html/amp/wifische/WlanSchedule.asp';
-  $('#schcol').onclick = async () => {
-    const b = $('#schcol'), out = $('#schout'); b.disabled = true; out.hidden = false; out.textContent = 'Reading…';
-    try {
-      const r = await api('GET', SCH, BRH); const L = (r.body || '').split(/\r?\n/); const K = /time\d?_|Time|Duration|Repeat|function |Form\.|stDuration|Day|hour|min/;
-      const keep = []; L.forEach((l, i) => { if (K.test(l) && !/language\[|\.css|<td|<input/i.test(l)) keep.push((i + 1) + ': ' + l.trim().slice(0, 240)); });
-      const rep = '## ' + SCH + ' [' + r.status + ', ' + (r.body || '').length + ' bytes]\n' + keep.slice(0, 260).join('\n');
-      out.textContent = rep; const cp = $('#schcp'); cp.hidden = false; cp.onclick = () => copyText(rep);
-    } catch (e) { out.textContent = e.message; }
-    b.disabled = false;
-  };  const markTheme = () => document.querySelectorAll('#thm button').forEach((b) => b.classList.toggle('on', b.dataset.v === pref('theme', 'dark')));
+  const markTheme = () => document.querySelectorAll('#thm button').forEach((b) => b.classList.toggle('on', b.dataset.v === pref('theme', 'dark')));
   markTheme();
   document.querySelectorAll('#thm button').forEach((b) => b.onclick = () => { setPref('theme', b.dataset.v); applyTheme(); markTheme(); });
-  $('#cap').onclick = () => { if (canCapture) ONT.openCapture(); else toast('Install the latest HG8347R.apk first'); };
   $('#save').onclick = () => {
     setPref('host', $('#host').value.trim()); setPref('user', $('#user').value.trim()); setPref('pass', $('#pass').value);
     loggedIn = false; toast('Saved');
   };
-  $('#kcol').onclick = async () => {
-    const b = $('#kcol'), st = $('#kst'), out = $('#kout'); b.disabled = true; out.hidden = false; let rep = '';
-    const KEEP = /cgi|RequestFile|\bx\.|\by\.|\bz\.|new\s+st\w+|new\s+\w+\(|InternetGatewayDevice|Parameter\.|SpecPara|HWSet|Form\.|enable|Enable|[Mm]ac|MAC|Policy|Template|Filter|Parental|Internet/;
-    const paths = new Set(['/html/bbsp/parentalctrl/parentalctrlstatus.asp', '/html/bbsp/parentalctrl/parentalctrl.asp', '/html/bbsp/parentalctrl/parentalctrltemplate.asp', '/html/bbsp/ipincoming/ipincoming.asp', '/html/bbsp/ipfilter/ipfilter.asp', '/html/bbsp/ipoutgoing/ipoutgoing.asp', '/html/bbsp/urlfilter/urlfilter.asp', '/html/bbsp/qos/qos.asp', '/html/bbsp/macfilter/macfilter.asp']);
-    try {
-      for (const p of ['/', '/frame.asp', '/index.asp', '/menu.asp']) {
-        st.textContent = 'Looking for pages…';
-        try { const r = await api('GET', p, BRH); (r.body || '').replace(/["'(]((?:\/)?html\/[A-Za-z0-9_\/.-]+\.asp)/g, (_, m) => { const q = '/' + m.replace(/^\//, ''); if (/parental|filter|incoming|outgoing|qos|limit|rate|speed|band|schedule|time|restrict|block/i.test(q)) paths.add(q); return _; }); } catch (e) { /* skip */ }
-      }
-      let i = 0; const list = [...paths].slice(0, 25);
-      for (const p of list) {
-        st.textContent = 'Reading ' + (++i) + ' of ' + list.length + ': ' + p;
-        let r; try { r = await api('GET', p, BRH); } catch (e) { continue; }
-        const body = r.body || '';
-        if (r.status !== 200 || body.length < 300 || /<title>\s*Waiting/i.test(body)) { rep += '## ' + p + ' [no: ' + r.status + ', ' + body.length + ']\n\n'; continue; }
-        const L = []; body.split(/\r?\n/).forEach((l) => { const t = l.trim(); if (t.length > 2 && KEEP.test(t) && !/language\[|\.css|\.js"|<script language/i.test(t)) L.push(t.slice(0, 240)); });
-        rep += '## ' + p + ' [' + body.length + ' bytes]\n' + L.slice(0, 90).join('\n') + '\n\n'; out.textContent = rep;
-      }
-      st.textContent = 'Done. Tap Copy.';
-    } catch (e) { st.textContent = 'Stopped: ' + (e.message || e); }
-    out.textContent = rep; b.disabled = false; const cp = $('#kcp'); cp.hidden = false; cp.onclick = () => copyText(rep);
-  };
-  $('#wdiag').onclick = async () => {
-    const b = $('#wdiag'), out = $('#wdout'); b.disabled = true; out.hidden = false; let rep = '';
-    const upd = () => { out.textContent = rep; };
-    try {
-      const TEST = 'aa:bb:cc:dd:ee:01';
-      const w0 = await loadWBlocked();
-      rep += 'Filter state: ' + stateText(w0.st) + '\nEntries before: ' + w0.list.length + '\n';
-      rep += '\nPAGE LINES (SSID related):\n' + w0.body.split(/\r?\n/).filter((l) => /ssid|SSID|[Aa]th|<option|WlanInfo|stWlan|selctIndex|SSIDName/.test(l) && !/language\[/.test(l)).map((l) => l.trim().slice(0, 260)).slice(0, 40).join('\n') + '\n';
-      const tg = await wlanTargets();
-      rep += '\nWi-Fi networks seen: ' + JSON.stringify(tg) + '\n\nTRIES:\n'; upd();
-      const first = tg[0];
-      if (!first) throw new Error('no Wi-Fi network found');
-      const forms = ssidForms(first);
-      for (const k of Object.keys(forms)) {
-        for (const withEnable of [true, false]) {
-          const f = { 'x.SourceMACAddress': TEST, 'x.SSIDName': forms[k] }; if (withEnable) f['x.Enable'] = '1';
-          const r = await postForm(WF + 'add.cgi?x=InternetGatewayDevice.X_HW_Security.WLANMacFilter&' + WFR, f);
-          await sleep(1200);
-          const n = (await loadWBlocked()).list.filter((x) => x.mac === TEST).length;
-          rep += k + (withEnable ? '' : ' (no Enable)') + ' = "' + forms[k] + '": HTTP ' + r.status + ', reply "' + plain(r.body).slice(0, 100) + '", entries for test MAC: ' + n + '\n'; upd();
-          if (n) break;
-        }
-      }
-      const w1 = await loadWBlocked();
-      rep += '\nENTRIES NOW: ' + JSON.stringify(w1.list.map((x) => x.f)) + '\n';
-      for (const e of w1.list.filter((x) => x.mac === TEST)) { await wRemove(e.domain); await sleep(600); }
-      rep += 'Test entries removed.\n';
-    } catch (e) { rep += '\nStopped: ' + (e.message || e) + '\n'; }
-    upd(); b.disabled = false; const cp = $('#wdcp'); cp.hidden = false; cp.onclick = () => copyText(rep);
-  };
-  $('#chglog').onclick = async () => {
-    const b = $('#chglog'), o = $('#chgout'); b.disabled = true; o.hidden = false; o.textContent = 'Reading…';
-    try {
-      const r = await api('GET', '/html/ssmp/userlog/normallogview.asp', BRH); const body = (r.body || '').replace(/&#40;/g, '(').replace(/&#41;/g, ')').replace(/&#58;/g, ':');
-      const lines = Array.from(new Set(body.split(/\r?\n/).map((x) => x.trim()).filter((x) => /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[/.test(x))));
-      const cfg = lines.filter((x) => /操作类型|OperType|Operation/i.test(x)); const mac = cfg.filter((x) => /MacFilter/i.test(x)); const rest = cfg.filter((x) => !/MacFilter/i.test(x));
-      const other = lines.filter((x) => !cfg.includes(x) && /reboot|restart|reset|restore|factory|upgrade|default|重启|复位|恢复|升级|出厂|断电|power/i.test(x));
-      const ips = {}; cfg.forEach((x) => { const m = /\((\d+\.\d+\.\d+\.\d+)\)/.exec(x); if (m) ips[m[1]] = (ips[m[1]] || 0) + 1; });
-      const t = 'UI ' + UI_VER + ' · ' + new Date().toString() + '\nLog lines: ' + lines.length + ' · setting changes: ' + cfg.length + ' (blocking: ' + mac.length + ') · from: ' + Object.keys(ips).map((k) => k + ' x' + ips[k]).join(', ') + '\n\n=== SETTING CHANGES EXCEPT BLOCKING ===\n' + (rest.join('\n') || '(none)') + '\n\n=== REBOOT / RESET / UPGRADE LINES ===\n' + (other.slice(0, 80).join('\n') || '(none)') + '\n\n=== FIRST 12 AND LAST 12 LOG LINES ===\n' + lines.slice(0, 12).concat(['...'], lines.slice(-12)).join('\n');
-      o.textContent = t; try { if (window.ONT && ONT.copy) ONT.copy(t); } catch (e) { /* ignore */ } toast('Copied. Paste it to me.', 5000);
-    } catch (e) { o.textContent = 'Error: ' + e.message; }
-    b.disabled = false;
-  };
-  $('#logcol').onclick = async () => {
-    const b = $('#logcol'), out = $('#logout'); b.disabled = true; out.hidden = false; out.textContent = 'Reading…'; let rep = '';
-    for (const p of ['/html/ssmp/userlog/normallogview.asp', '/html/ssmp/syslog/syslog.asp', '/html/bbsp/firewalllog/firewalllogview.asp']) {
-      try {
-        const r = await api('GET', p, BRH); const L = (r.body || '').split(/\r?\n/);
-        const keep = L.filter((l) => /new\s+st\w+|Log|log|Time|time|login|Login|assoc|Assoc|WLAN|DHCP|MAC|mac/.test(l) && !/language\[|\.css|<td|<input|<script|function/i.test(l)).map((l) => l.trim().slice(0, 240));
-        rep += '## ' + p + ' [' + r.status + ', ' + (r.body || '').length + ' bytes]\n' + keep.slice(0, 80).join('\n') + '\n\n';
-      } catch (e) { rep += '## ' + p + ' error: ' + e.message + '\n\n'; }
-      out.textContent = rep;
-    }
-    b.disabled = false; const cp = $('#logcp'); cp.hidden = false; cp.onclick = () => copyText(rep);
-  };
-  $('#dnscol').onclick = async () => {
-    const b = $('#dnscol'), out = $('#dnsout'); b.disabled = true; out.hidden = false; out.textContent = 'Reading…'; let rep = '';
-    const K = /DNS|dns|Dns|set\.cgi|add\.cgi|addParameter|setAction|urlpara|RequestFile|Form\.|ParaData|\bm=|\bk=/;
-    for (const p of ['/html/bbsp/dhcpservercfg/dhcp2.asp', '/html/bbsp/wan/wan.asp', '/html/bbsp/common/wandns.asp', '/html/bbsp/common/dhcpinfo.asp']) {
-      try {
-        const r = await api('GET', p, BRH); const L = (r.body || '').split(/\r?\n/); const keep = [];
-        L.forEach((l, i) => { if (K.test(l) && !/language\[|\.css/i.test(l)) keep.push((i + 1) + ': ' + l.trim().slice(0, 260)); });
-        rep += '## ' + p + ' [' + r.status + ', ' + (r.body || '').length + ' bytes]\n' + keep.slice(0, 160).join('\n') + '\n\n';
-      } catch (e) { rep += '## ' + p + ' error\n'; }
-      out.textContent = rep;
-    }
-    b.disabled = false; const cp = $('#dnscp'); cp.hidden = false; cp.onclick = () => copyText(rep);
-  };
-  $('#col').onclick = async () => {
-    const b = $('#col'), st = $('#colst'), out = $('#colout'); b.disabled = true; out.hidden = false; out.textContent = '';
-    const KEEP = /cgi|RequestFile|\bx\.|\by\.|\bz\.|\bw\.|\bk\.|new\s+st\w+|new\s+\w*(Dhcp|Dns|Wan|Info)\w*\(|InternetGatewayDevice|\.asp|Parameter\.|SpecPara|HWGet|HWSet|AddSubmit|SubmitForm|enable|Enable/;
-    const seeds = ['/', '/frame.asp', '/index.asp', '/menu.asp', '/html/ssmp/common/menu.asp', '/html/ssmp/common/menu.html', '/html/ssmp/mainpage/mainpage.asp'];
-    const found = new Set(); let rep = '';
-    try {
-      for (const p of seeds) {
-        st.textContent = 'Looking for pages: ' + p;
-        try { const r = await api('GET', p, BRH); (r.body || '').replace(/["'(]((?:\/)?html\/[A-Za-z0-9_\/.-]+\.asp)/g, (_, m) => { found.add('/' + m.replace(/^\//, '')); return _; }); } catch (e) { /* skip */ }
-      }
-      const want = /dhcp|dns|wan|optic|guest|forward|portmap|mapping|dmz|reset|devmanage|deviceinfo|wlanbasic|wlanadv|lan|upnp|time|account|ddns|firewall|acl|qos|route/i;
-      let list = [...found].filter((p) => want.test(p) && !/GetLanUser|refreshTime|GetRandCount/.test(p));
-      SCAN.forEach((p) => { if (!list.includes(p)) list.push(p); });
-      list = list.slice(0, 45);
-      rep += 'PAGES FOUND IN MENU: ' + found.size + '\n' + [...found].join('\n') + '\n\n';
-      let i = 0;
-      for (const p of list) {
-        st.textContent = 'Reading ' + (++i) + ' of ' + list.length + ': ' + p;
-        let r; try { r = await api('GET', p, BRH); } catch (e) { continue; }
-        const body = r.body || '';
-        if (r.status !== 200 || body.length < 300 || /<title>\s*Waiting/i.test(body)) { rep += '## ' + p + '  [no: ' + r.status + ', ' + body.length + ']\n\n'; continue; }
-        const lines = [];
-        body.split(/\r?\n/).forEach((l) => { const t = l.trim(); if (t.length > 2 && KEEP.test(t) && !/language\[|_language\.|\.css|\.js"/i.test(t)) lines.push(t.slice(0, 230)); });
-        rep += '## ' + p + '  [' + body.length + ' bytes]\n' + lines.slice(0, 70).join('\n') + '\n\n';
-        out.textContent = rep;
-      }
-      st.textContent = 'Done. ' + rep.length + ' characters. Tap Copy.';
-    } catch (e) { st.textContent = 'Stopped: ' + (e.message || e); }
-    out.textContent = rep; b.disabled = false; const cp = $('#colcp'); cp.hidden = false; cp.onclick = () => copyText(rep);
-  };
-  $('#scan').onclick = async () => {
-    const out = $('#scanout'); out.hidden = false; out.textContent = 'Scanning…'; let rep = '';
-    for (const p of SCAN) {
-      try {
-        const r = await api('GET', p);
-        const types = [...new Set(parseObjs(r.body).map((o) => o.type))].join(',');
-        const looksReal = r.status === 200 && !/<title>\s*Waiting/i.test(r.body || '') && (r.body || '').length > 300;
-        rep += (looksReal ? 'FOUND ' : 'no    ') + p + '  [' + r.status + ', ' + (r.body || '').length + ' bytes' + (types ? ', ' + types : '') + ']\n';
-      } catch (e) { rep += 'err   ' + p + '\n'; }
-      out.textContent = rep + '…';
-    }
-    out.textContent = rep; const cp = $('#scancp'); cp.hidden = false; cp.onclick = () => copyText(rep);
-  };
-  $('#diag').onclick = async () => {
-    const out = $('#diagout'); out.hidden = false; out.textContent = 'Running…';
-    const BR = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36', Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9', 'Upgrade-Insecure-Requests': '1' };
-    const host = 'http://' + pref('host', '192.168.100.1');
-    const pageTok = (t) => { const m = /name=["']?onttoken["']?[^>]*value=["']?([0-9a-f]{20,})/i.exec(t) || /value=["']?([0-9a-f]{32})["']?[^>]*name=["']?onttoken/i.exec(t) || /id=["']?hwonttoken["']?[^>]*value=["']?([0-9a-f]{20,})/i.exec(t); return m ? m[1] : ''; };
-    const BH = () => Object.assign({}, BR, FORM, { Referer: host + '/html/bbsp/macfilter/macfilter.asp', Origin: host });
-    const B = (tok) => 'x.MacFilterRight=1&x.MacFilterPolicy=0&x.X_HW_Token=' + tok;
-    const variants = [
-      ['plain', () => postForm(FURL, { 'x.MacFilterPolicy': '0', 'x.MacFilterRight': '1' })],
-      ['browser headers after page load', async () => { await api('GET', MF + 'macfilter.asp', BR); return api('POST', FURL, BH(), B(await token())); }],
-      ['token from page', async () => {
-        const pg = await api('GET', MF + 'macfilter.asp', BR); const tok = pageTok(pg.body || '');
-        if (!tok) return { status: 'no onttoken in page', body: '' };
-        return api('POST', FURL, BH(), B(tok));
-      }],
-      ['token fetched twice, 2nd used', async () => { await token(); return api('POST', FURL, BH(), B(await token())); }],
-      ['fresh login first', async () => { await login(); await api('GET', MF + 'macfilter.asp', BR); return api('POST', FURL, BH(), B(await token())); }],
-    ];
-    let rep = ''; let won = '';
-    for (const [name, fn] of variants) {
-      try {
-        const r = await fn();
-        await new Promise((ok) => setTimeout(ok, 1500));
-        const st = filterState((await api('GET', MF + 'macfilter.asp')).body);
-        rep += name + ': HTTP ' + r.status + ', reply "' + plain(r.body).slice(0, 80) + '", filter now ' + stateText(st) + '\n';
-        if (st.on) { won = name; break; }
-      } catch (e) { rep += name + ': error ' + e.message + '\n'; }
-      out.textContent = rep + '…';
-    }
-    rep += won ? '\nWORKED: ' + won : '\nNone of them turned it on.';
-    out.textContent = rep; const cp = $('#diagcp'); cp.hidden = false; cp.onclick = () => { if (window.ONT && ONT.copy) ONT.copy(rep); toast('Copied'); };
-  };
-  const run = async () => {
-    $('#out').textContent = '…';
-    try {
-      const r = await api($('#rm').value, $('#rp').value, $('#rm').value === 'POST' ? FORM : {}, $('#rb').value);
-      $('#out').textContent = 'HTTP ' + r.status + '\n\n' + r.body.slice(0, 60000);
-    } catch (e) { $('#out').textContent = String(e.message || e); }
-  };
-  $('#rs').onclick = run;
-  $('#rc').onclick = () => copyText($('#out').textContent);
   $('#rst').onclick = () => ONT.resetUi();
   $('#chk').onclick = () => { if (ONT.checkUiNow) { $('#uistat').textContent = 'checking…'; ONT.checkUiNow(); } else toast('Needs the latest app install'); };
 };
