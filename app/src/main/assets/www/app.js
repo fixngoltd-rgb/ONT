@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '52';
+const UI_VER = '53';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -879,7 +879,7 @@ views.wifi = async function (alive) {
     try {
       const nm = {}; try { (await loadDevices()).forEach((d) => { if (d.mac) nm[d.mac.toLowerCase()] = d.name || ''; }); } catch (e) { /* optional */ }
       const a = await api('POST', '/html/amp/wlaninfo/getassociateddeviceinfo.asp', Object.assign({}, BRH, FORM), '');
-      const devs = parseObjs(a.body || '').filter((o) => o.type === 'stAssociatedDevice' && /^[0-9a-f:]{17}$/i.test(o.f[1] || '')).map((o) => ({ n: nm[o.f[1].toLowerCase()] || o.f[1], r: parseInt(o.f[5], 10) })).sort((x, y) => y.r - x.r);
+      const devs = parseObjs(a.body || '').filter((o) => o.type === 'stAssociatedDevice' && /^[0-9a-f:]{17}$/i.test(o.f[1] || '')).map((o) => ({ n: nm[o.f[1].toLowerCase()] || o.f[1], r: parseInt(o.f[5], 10), noise: o.f[6], snr: o.f[7], q: o.f[8] })).sort((x, y) => y.r - x.r);
       const c = await chanRead();
       const nb = await api('POST', '/html/amp/wlaninfo/getneighbourAPinfo.asp', Object.assign({}, BRH, FORM), '');
       const nbs = parseObjs(nb.body || '').filter((o) => o.type === 'stNeighbourAP').map((o) => ({ n: o.f[1] || '(hidden)', ch: o.f[4], r: parseInt(o.f[5], 10) })).sort((x, y) => y.r - x.r);
@@ -888,7 +888,7 @@ views.wifi = async function (alive) {
       const known = c.inUse && c.inUse !== '?' && /^\d+$/.test(c.inUse);
       if (!known) { try { ONT.copy('UI ' + UI_VER + ' channel fields\n' + raw); } catch (e) { /* ignore */ } }
       out.innerHTML = '<div class="sm" style="margin:0 0 4px">' + (known ? 'Router is on channel ' + esc(c.inUse) : 'Router channel in use: could not read (setting is ' + esc(c.setting) + '; field list copied for me)') + '. Phones connected (what the router hears):</div>' +
-        (devs.length ? devs.map((d) => row(d.n, isNaN(d.r) ? '?' : d.r + ' dBm')).join('') : '<div class="sm">None connected</div>') +
+        (devs.length ? devs.map((d) => row(d.n, (isNaN(d.r) ? '?' : d.r + ' dBm') + ' · noise ' + esc(d.noise) + ' · SNR ' + esc(d.snr) + ' · quality ' + esc(d.q))).join('') : '<div class="sm">None connected</div>') +
         '<div class="sm" style="margin:12px 0 4px">Other networks nearby (channel, strength):</div>' +
         (nbs.length ? nbs.map((d) => row(d.n, 'ch ' + esc(d.ch) + ' · ' + (isNaN(d.r) ? '?' : d.r + ' dBm'))).join('') : '<div class="sm">None heard</div>');
     } catch (e) { out.textContent = e.message; }
