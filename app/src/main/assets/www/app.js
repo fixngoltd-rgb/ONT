@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '48';
+const UI_VER = '49';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -805,6 +805,7 @@ views.wifi = async function (alive) {
     '<div class="sm" style="margin:10px 0 0">Anyone scans it with their phone camera and joins without typing the password.</div></div>' +
     '<div class="sec">Connection speed</div><div class="card pad"><div class="kv" style="border-top:0"><span>Encryption now</span><span id="encnow">Reading…</span></div><div class="sm" style="margin:8px 0 12px">Original router setting: TKIP + AES. Either button keeps your name and password, and Wi-Fi drops for a moment.</div><button class="b soft full" id="encfix">Set encryption to AES only</button><div style="margin-top:8px"><button class="b soft full" id="encback">Set back to TKIP + AES (the original)</button></div></div>' +
     '<div class="sec">Wi-Fi channel</div><div class="card pad"><div class="kv" style="border-top:0"><span>Channel setting</span><span id="chset">Reading…</span></div><div class="kv"><span>Channel in use</span><span id="chuse">…</span></div><div class="kv"><span>Mode · width · power</span><span id="chmode">…</span></div><div class="sm" style="margin:8px 0 12px">Pins channel 11, the one furthest from the neighbour network now on channel 1. Keeps 20 MHz, full power and the same mode. Wi-Fi drops for a moment. Undo puts the channel back to Auto.</div><button class="b full" id="chbest">Apply best settings</button><div style="margin-top:8px"><button class="b soft full" id="chundo">Undo (channel back to Auto)</button></div><div class="sm" style="margin:12px 0 8px">Or pick a channel only:</div><div style="display:flex;gap:8px"><button class="b soft full" data-ch="1">1</button><button class="b soft full" data-ch="6">6</button><button class="b soft full" data-ch="11">11</button><button class="b soft full" data-ch="0">Auto</button></div><div class="sm" id="chmsg" style="margin-top:10px"></div></div>' +
+    '<div class="sec">Signal now</div><div class="card pad"><div class="sm" style="margin:0 0 10px">How loudly the router hears each phone, and each neighbour network and the channel it is on. Closer to zero is louder: -40 is right next to the router, -65 good, -80 weak.</div><button class="b full" id="sigb">Read signal now</button><div id="sigout" style="margin-top:12px"></div></div>' +
     '<div class="sec">Weak signal</div><div class="card pad"><div class="kv" style="border-top:0"><span>Weak-signal switching</span><span id="covnow">Reading…</span></div><div class="sm" style="margin:8px 0 12px">A router setting (Wi-Fi Cover) that drops phones whose signal is weaker than about -79. In a far room that can cut the connection. Turn it off, then test the far room.</div><button class="b soft full" id="covoff">Turn off weak-signal switching</button><div style="margin-top:8px"><button class="b soft full" id="covon">Turn it back on</button></div></div>' +
     '<div class="sec">All networks on the router</div><div class="card">' +
     (nets.length ? nets.map((n) => '<div class="row"><div class="grow"><div class="name">' + PV(n.ssid || '(no name)') + '</div><div class="sm">' + (n.idx <= 4 ? '2.4 GHz' : '5 GHz') + ' · network ' + n.idx + '</div></div></div>').join('') : '<div class="empty">None found</div>') + '</div>' +
@@ -870,6 +871,23 @@ views.wifi = async function (alive) {
   }; };
   bestSet('#chbest', { 'y.AutoChannelEnable': '0', 'y.Channel': '11', 'y.X_HW_HT20': '0', 'y.TransmitPower': '100' }, 'Apply best settings', { ch: '11', w: '20 MHz' });
   bestSet('#chundo', { 'y.AutoChannelEnable': '1', 'y.Channel': '0' }, 'Undo (channel back to Auto)', { ch: 'Auto' });
+  $('#sigb').onclick = async () => {
+    const b = $('#sigb'), out = $('#sigout'); b.disabled = true; b.textContent = 'Reading…';
+    try {
+      const nm = {}; try { (await loadDevices()).forEach((d) => { if (d.mac) nm[d.mac.toLowerCase()] = d.name || ''; }); } catch (e) { /* optional */ }
+      const a = await api('POST', '/html/amp/wlaninfo/getassociateddeviceinfo.asp', Object.assign({}, BRH, FORM), '');
+      const devs = parseObjs(a.body || '').filter((o) => o.type === 'stAssociatedDevice' && /^[0-9a-f:]{17}$/i.test(o.f[1] || '')).map((o) => ({ n: nm[o.f[1].toLowerCase()] || o.f[1], r: parseInt(o.f[5], 10) })).sort((x, y) => y.r - x.r);
+      const c = await chanRead();
+      const nb = await api('POST', '/html/amp/wlaninfo/getneighbourAPinfo.asp', Object.assign({}, BRH, FORM), '');
+      const nbs = parseObjs(nb.body || '').filter((o) => o.type === 'stNeighbourAP').map((o) => ({ n: o.f[1] || '(hidden)', ch: o.f[4], r: parseInt(o.f[5], 10) })).sort((x, y) => y.r - x.r);
+      const row = (l, r) => '<div class="kv"><span>' + esc(l) + '</span><span>' + r + '</span></div>';
+      out.innerHTML = '<div class="sm" style="margin:0 0 4px">Router is on channel ' + esc(c.inUse) + '. Phones connected (what the router hears):</div>' +
+        (devs.length ? devs.map((d) => row(d.n, isNaN(d.r) ? '?' : d.r + ' dBm')).join('') : '<div class="sm">None connected</div>') +
+        '<div class="sm" style="margin:12px 0 4px">Other networks nearby (channel, strength):</div>' +
+        (nbs.length ? nbs.map((d) => row(d.n, 'ch ' + esc(d.ch) + ' · ' + (isNaN(d.r) ? '?' : d.r + ' dBm'))).join('') : '<div class="sm">None heard</div>');
+    } catch (e) { out.textContent = e.message; }
+    b.disabled = false; b.textContent = 'Read signal now';
+  };
   const covShow = async () => { try { const c = await coverRead(); $('#covnow').textContent = c.ok ? Object.keys(c.rec).filter((k) => k !== 'domain').map((k) => k.replace(/^x\./, '') + ' ' + c.rec[k]).join(' · ').slice(0, 160) : 'could not read'; return c; } catch (e) { $('#covnow').textContent = 'could not read'; return null; } };
   covShow();
   const covBtn = (id, on, label) => { $(id).onclick = async () => {
