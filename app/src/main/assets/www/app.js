@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '61';
+const UI_VER = '62';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -866,7 +866,7 @@ async function chanRead() {
   const cfg = o.find((x) => x.type === 'stWlanWifi' && /WLANConfiguration\.1$/.test(x.f[0] || '') && x.f.length > 9);
   const info = o.find((x) => x.type === 'stWlan' && /WLANConfiguration\.1$/.test(x.f[0] || '') && x.f[2] === 'ath0' && x.f.length < 20);
   const nm = o.find((x) => x.type === 'stWlan' && /WLANConfiguration\.1$/.test(x.f[0] || '') && x.f[3]); const k = o.find((x) => x.type === 'stPreSharedKey' && /WLANConfiguration\.1\./.test(x.f[0] || ''));
-  return { cfg: cfg ? cfg.f : null, std: cfg ? cfg.f[4] : '?', power: cfg ? cfg.f[6] : '?', setting: cfg ? (cfg.f[8] === '1' ? 'Auto' : cfg.f[5]) : '?', inUse: info ? info.f[13] : '?', width: cfg ? (cfg.f[9] === '1' ? '40 MHz' : '20 MHz') : '?', name: nm ? (nm.f[2] === 'ath0' ? nm.f[3] : nm.f[3]) : '', pw: k ? k.f[1] : '' };
+  return { cfg: cfg ? cfg.f : null, std: cfg ? cfg.f[4] : '?', power: cfg ? cfg.f[6] : '?', setting: cfg ? (cfg.f[8] === '1' ? 'Auto' : cfg.f[5]) : '?', inUse: info ? info.f[13] : '?', width: cfg ? (cfg.f[9] === '1' ? '20 MHz only' : 'auto 20/40 MHz') : '?', name: nm ? (nm.f[2] === 'ath0' ? nm.f[3] : nm.f[3]) : '', pw: k ? k.f[1] : '' };
 }
 const encSeen = (body) => { const l = (body || '').split(/\r?\n/).find((x) => /new stWlan\("InternetGatewayDevice\.LANDevice\.1\.WLANConfiguration\.1"/.test(x)) || ''; const m = l.match(/"(WPAand11i|11i|WPA|Basic|None)","[^"]*","[^"]*","([^"]*)","[^"]*","([^"]*)","[^"]*","([^"]*)"/); if (!m) return 'unknown'; const nice = (t) => ({ TKIPandAESEncryption: 'TKIP + AES', AESEncryption: 'AES only', TKIPEncryption: 'TKIP only' }[t] || t); const use = m[1] === 'WPAand11i' ? m[4] : m[1] === '11i' ? m[3] : m[1] === 'WPA' ? m[2] : ''; return (m[1] === 'WPAand11i' ? 'WPA + WPA2: ' : m[1]) + nice(use); };
 /* ------------------------------------------------------------ wi-fi */
@@ -955,7 +955,7 @@ views.wifi = async function (alive) {
     } catch (e) { $('#chmsg').textContent = e.message; }
     b.textContent = label;
   }; };
-  bestSet('#chbest', { 'y.AutoChannelEnable': '0', 'y.Channel': '11', 'y.X_HW_HT20': '0', 'y.TransmitPower': '100' }, 'Apply best settings', { ch: '11', w: '20 MHz' });
+  bestSet('#chbest', { 'y.AutoChannelEnable': '0', 'y.Channel': '11', 'y.X_HW_HT20': '1', 'y.TransmitPower': '100' }, 'Apply best settings', { ch: '11', w: '20 MHz' });
   bestSet('#mn', { 'y.X_HW_Standard': '11n', 'w.Standard': '11n' }, 'Set mode to 11n only', { std: '11n' });
   bestSet('#mundo', { 'y.X_HW_Standard': '11bgn', 'w.Standard': '11bgn' }, 'Undo (back to 11bgn, the original)', { std: '11bgn' });
   bestSet('#chundo', { 'y.AutoChannelEnable': '1', 'y.Channel': '0' }, 'Undo (channel back to Auto)', { ch: 'Auto' });
@@ -1337,6 +1337,49 @@ views.setcat = async function (alive) {
   }
 };
 
+
+/* ------------------------------------------------------------ router settings you can change (requests copied from the router's own portal) */
+const PCT = '/html/bbsp/parentalctrl/';
+const PCTR = 'RequestFile=html/bbsp/parentalctrl/parentalctrltemplate.asp';
+const TPL = 'InternetGatewayDevice.X_HW_Security.ParentalCtrl.Templates.1';
+const confirm2 = (b, label, fn) => { b.onclick = async () => { if (b.dataset.c !== '1') { b.dataset.c = '1'; b.textContent = 'Tap again to confirm'; setTimeout(() => { if (b.dataset.c === '1') { b.dataset.c = ''; b.textContent = label; } }, 5000); return; } b.dataset.c = ''; b.disabled = true; b.textContent = 'Working…'; try { await fn(); } catch (e) { toast(e.message, 5000); } b.disabled = false; b.textContent = label; }; };
+views.rset = async function (alive) {
+  $('#sub').textContent = 'Router settings';
+  let c = null; try { c = await chanRead(); } catch (e) { /* shown as unknown */ }
+  let pcl = []; try { pcl = await pcList(); } catch (e) { /* optional */ }
+  let devs = []; try { devs = (await loadDevices()).filter((d) => d.mac); } catch (e) { /* optional */ }
+  if (!alive()) return;
+  const nm = getNicks(); const nameOf = (m) => { const d = devs.find((x) => x.mac.toLowerCase() === m); return nm[m] || (d && (d.name || d.devType)) || 'Unknown device'; };
+  const chOpts = '<option value="0">Auto</option>' + [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map((n) => '<option value="' + n + '">' + n + '</option>').join('');
+  $('#view').innerHTML =
+    '<div class="sec">Internet cut-off · parental control</div><div class="card pad"><div class="sm" style="margin:0 0 8px">Devices listed here have no internet but stay joined to Wi-Fi. This is what Block uses.</div>' +
+    (pcl.length ? pcl.map((x) => '<div class="row"><div class="grow"><div class="name">' + PV(nameOf(x.mac)) + '</div><div class="sm">' + PV(x.mac) + '</div></div><button class="b soft sm2" data-pu="' + x.mac + '">Remove</button></div>').join('') : '<div class="sm">No device is cut off.</div>') +
+    '<label>Cut off a device</label><select class="pv" id="pcdev">' + devs.map((d, i) => '<option value="' + i + '">' + esc((nm[d.mac.toLowerCase()] || d.name || d.devType || 'Unknown') + ' · ' + (d.ip || '')) + '</option>').join('') + '</select><div style="margin-top:10px"><button class="b full" id="pcadd">Cut off internet</button></div></div>' +
+    '<div class="sec">Allowed internet time · template</div><div class="card pad"><div class="sm" style="margin:0 0 8px">Devices in the list above can only use internet inside this window, every day. Keep it tiny so they are cut off the rest of the day.</div><div class="kv" style="border-top:0"><span>From</span><input class="pv" id="pt1" type="time" value="03:00" style="max-width:130px"></div><div class="kv"><span>To</span><input class="pv" id="pt2" type="time" value="03:02" style="max-width:130px"></div><div style="margin-top:10px"><button class="b soft full" id="ptsave">Save window</button></div></div>' +
+    '<div class="sec">Blocked websites · template</div><div class="card pad"><div class="sm" style="margin:0 0 8px">Websites blocked for devices in the cut-off list (URL filter, blacklist).</div><div class="row"><div class="grow">URL filter</div><button class="b soft sm2" id="ufon">Turn on</button> <button class="b soft sm2" id="ufoff">Turn off</button></div><label>Add a website</label><input class="pv" id="ufurl" placeholder="example.com" autocapitalize="off"><div style="margin-top:10px"><button class="b soft full" id="ufadd">Add website</button></div></div>' +
+    '<div class="sec">Wi-Fi radio · 2.4 GHz</div><div class="card pad"><div class="kv" style="border-top:0"><span>Now</span><span>' + esc(c ? ('channel ' + c.setting + ' · ' + c.width + ' · power ' + c.power + '% · ' + c.std) : 'could not read') + '</span></div>' +
+    '<label>Channel</label><select class="pv" id="rch">' + chOpts + '</select><label>Channel width (HT20 / HT40)</label><select class="pv" id="rw"><option value="1">20 MHz</option><option value="0">20/40 MHz auto</option></select><label>Transmit power (%)</label><select class="pv" id="rp"><option>100</option><option>80</option><option>60</option><option>40</option><option>20</option></select><label>Mode (802.11 standard)</label><select class="pv" id="rs"><option value="11bgn">11b/g/n</option><option value="11n">11n only</option><option value="11g">11g</option></select>' +
+    '<div class="sm" style="margin:10px 0">Keeps beacon 100, DTIM 1, RTS 2346, fragment 2346, region CN, as on the router today. Wi-Fi may drop for a few seconds.</div><button class="b full" id="rsave">Apply radio settings</button></div>' +
+    '<div class="sec">System</div><div class="card pad"><div class="row"><div class="grow">Energy saving mode</div><button class="b soft sm2" id="pson">On</button> <button class="b soft sm2" id="psoff">Off</button></div><div style="margin-top:12px"><button class="b soft full" id="cfgsave">Save configuration (no restart)</button></div><div class="sm" style="margin-top:8px">Writes the settings to the router memory so they survive a power cut.</div></div>' +
+    '<div class="sec">Everything the router holds</div><div class="card"><div class="row tap" id="rsall"><div class="grow"><div class="name">All settings, read only</div><div class="sm">Every page on the router, by category.</div></div><span class="chev">›</span></div></div>';
+  if (c && c.cfg) { const ch = c.cfg[8] === '1' ? '0' : c.cfg[5]; if ($('#rch').querySelector('option[value="' + ch + '"]')) $('#rch').value = ch; $('#rw').value = c.cfg[9] === '1' ? '1' : '0'; if ([...$('#rp').options].some((o) => o.value === c.power)) $('#rp').value = c.power; if ([...$('#rs').options].some((o) => o.value === c.std)) $('#rs').value = c.std; }
+  $('#rsall').onclick = () => go('settings');
+  document.querySelectorAll('[data-pu]').forEach((b) => b.onclick = async () => { b.disabled = true; try { await pcUnbind(b.dataset.pu); const left = (await pcList()).some((x) => x.mac === b.dataset.pu); toast(left ? 'Still on. Try again.' : 'Removed', 3000); go('rset'); } catch (e) { toast(e.message); b.disabled = false; } });
+  $('#pcadd').onclick = async () => { const d = devs[+$('#pcdev').value]; if (!d) return; const b = $('#pcadd'); b.disabled = true; try { const ok = await pcBind(d.mac); toast(ok ? 'Internet cut off for that device' : 'The router did not accept it', 4000); go('rset'); } catch (e) { toast(e.message); b.disabled = false; } };
+  $('#ptsave').onclick = async () => { const a = $('#pt1').value, z = $('#pt2').value; if (!a || !z) return toast('Pick both times'); try { await postForm(PCT + 'set.cgi?x=' + TPL + '.Duration.1.&' + PCTR, { 'x.StartTime': a, 'x.EndTime': z, 'x.RepeatDay': '7,1,2,3,4,5,6' }); toast('Window saved: ' + a + ' to ' + z, 3500); } catch (e) { toast(e.message); } };
+  const uf = (v) => async () => { try { await postForm(PCT + 'set.cgi?x=' + TPL + '&' + PCTR, { 'x.UrlFilterRight': v }); toast('URL filter ' + (v === '1' ? 'on' : 'off'), 3000); } catch (e) { toast(e.message); } };
+  $('#ufon').onclick = uf('1'); $('#ufoff').onclick = uf('0');
+  $('#ufadd').onclick = async () => { const u = $('#ufurl').value.trim().replace(/^https?:\/\//, ''); if (!u) return toast('Type a website'); try { await postForm(PCT + 'add.cgi?x=' + TPL + '.UrlFilter&' + PCTR, { 'x.UrlAddress': u }); toast('Website added', 3000); $('#ufurl').value = ''; } catch (e) { toast(e.message); } };
+  confirm2($('#rsave'), 'Apply radio settings', async () => {
+    const r = await postForm('/html/amp/wlanadv/set.cgi?x=InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.X_HW_AdvanceConf&y=InternetGatewayDevice.LANDevice.1.WLANConfiguration.1&r=InternetGatewayDevice.LANDevice.1.WiFi.Radio.1&RequestFile=html/amp/wlanadv/WlanAdvance.asp', { 'y.Channel': $('#rch').value === '0' ? '1' : $('#rch').value, 'y.AutoChannelEnable': $('#rch').value === '0' ? '1' : '0', 'y.X_HW_HT20': $('#rw').value, 'y.RegulatoryDomain': 'CN', 'y.TransmitPower': $('#rp').value, 'y.X_HW_Standard': $('#rs').value, 'x.DtimPeriod': '1', 'x.BeaconPeriod': '100', 'x.RTSThreshold': '2346', 'x.FragThreshold': '2346' });
+    await sleep(4000); const n = await chanRead().catch(() => null);
+    toast(n ? 'Now: channel ' + n.setting + ' · ' + n.width + ' · ' + n.std : 'Sent (HTTP ' + r.status + '). Could not read back.', 6000); go('rset');
+  });
+  const ps = (v) => async () => { try { await postForm('/html/ssmp/apm/set.cgi?y=InternetGatewayDevice.X_HW_APMPolicy&RequestFile=html/ssmp/apm/apmcfg.asp', { 'y.EnablePowerSavingMode': v }); toast('Energy saving ' + (v === '1' ? 'on' : 'off'), 3000); } catch (e) { toast(e.message); } };
+  $('#pson').onclick = ps('1'); $('#psoff').onclick = ps('0');
+  $('#cfgsave').onclick = async () => { try { await postForm('/html/ssmp/cfgfile/set.cgi?x=InternetGatewayDevice.X_HW_DEBUG.SSP.DBSave&RequestFile=html/ssmp/cfgfile/cfgfileroot.asp', {}); toast('Configuration saved', 3000); } catch (e) { toast(e.message); } };
+};
+
 views.tools = async function () {
   $('#view').innerHTML =
     '<div id="mm1"><div class="sec">Appearance</div><div class="card pad"><div class="segc" id="thm"><button data-v="dark">Black</button><button data-v="light">Light</button><button data-v="auto">Auto</button></div></div>' +
@@ -1348,9 +1391,10 @@ views.tools = async function () {
     '<div id="dgwrap" hidden><div style="margin:8px 0 0"><button class="b ghost" id="dback" style="padding-left:0">‹ Back</button></div>' +
     '<div class="sec">Scan everything</div><div class="card pad"><div class="sm">Read-only. One scan of the whole router: its change log, signal per device, nearby networks and every settings page (passwords hidden). Takes about a minute. The result is copied for you. Paste it to me.</div><div style="margin-top:12px"><button class="b full" id="scanall">Scan everything</button></div><div class="sm" id="scanst" style="margin-top:10px"></div></div>' +
     '<div class="card"><div class="row tap" id="btools"><div class="grow"><div class="name">Blocking tools</div><div class="sm">Filter switches, check and fix, force block, cut internet by IP</div></div><span class="chev">›</span></div></div></div>' +
-    '<div id="mm2"><div class="sec">App</div><div class="card pad"><div class="kv"><span>UI version</span><span>' + UI_VER + '</span></div><div class="kv"><span>Update check</span><span id="uistat" style="font-weight:500;font-size:13px">' + esc(pref('uiStatus', 'not checked yet')) + '</span></div>' +
+    '<div id="mm2"><div class="sec">Router settings</div><div class="card"><div class="row tap" id="rsopen"><div class="grow"><div class="name">Router settings</div><div class="sm">Internet cut-off, allowed time, blocked websites, Wi-Fi radio, energy saving. Changeable.</div></div><span class="chev">›</span></div></div><div class="sec">App</div><div class="card pad"><div class="kv"><span>UI version</span><span>' + UI_VER + '</span></div><div class="kv"><span>Update check</span><span id="uistat" style="font-weight:500;font-size:13px">' + esc(pref('uiStatus', 'not checked yet')) + '</span></div>' +
     '<div style="margin-top:12px" class="seg"><button class="b soft sm2" id="chk">Check for update</button><button class="b ghost sm2" id="rst">Reset UI</button></div></div>' +
     '<div class="card"><div class="row tap" id="dopen"><div class="grow"><div class="name">Diagnostics</div><div class="sm">Bug-testing tools</div></div><span class="chev">›</span></div></div></div>';
+  $('#rsopen').onclick = () => go('rset');
   const showDiag = (on) => { $('#dgwrap').hidden = !on; $('#mm1').hidden = on; $('#mm2').hidden = on; $('#view').scrollTop = 0; };
   $('#btools').onclick = () => go('blocktools');
   $('#scanall').onclick = fullScan;
