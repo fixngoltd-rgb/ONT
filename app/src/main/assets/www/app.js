@@ -1,5 +1,5 @@
 'use strict';
-const UI_VER = '60';
+const UI_VER = '61';
 /* HG8347R — clean front end for the Huawei HG8347R portal.
    All router traffic goes through the native bridge (window.ONT). */
 
@@ -602,7 +602,14 @@ async function unblockAny(mac) {
   for (const e of w.list.filter((x) => x.mac === key)) { await wRemove(e.domain); did = true; await sleep(700); }
   const l = await loadBlocked().catch(() => []);
   if (l.some((x) => x.mac === key)) { await unblockMac(mac); did = true; }
-  try { if (await pcUnbind(mac)) did = true; } catch (e) { /* optional */ }
+  let pcErr = '';
+  try { if (await pcUnbind(mac)) did = true; } catch (e) { pcErr = e.message; }
+  const left = await pcList().catch(() => []);
+  if (left.some((x) => x.mac === key)) {
+    const det = 'UI ' + UI_VER + ' · cut-off not removed · ' + new Date().toString() + '\n' + (pcErr ? 'Error: ' + pcErr + '\n' : '') + 'Last request: ' + (lastWrite ? JSON.stringify(lastWrite) : 'none');
+    try { if (window.ONT && ONT.copy) ONT.copy(det); } catch (e2) { /* ignore */ }
+    throw new Error('Wi-Fi filter removed, but the internet cut-off is still on. Details copied.');
+  }
   if (!did) throw new Error('That MAC is not in either filter list');
 }
 async function blockDevice(mac, wireless) {
@@ -727,8 +734,8 @@ let devQuery = '';
 views.devices = async function (alive) {
   await sweepTimers().catch(() => {});
   let wfst = null;
-  const [list, lanB, wlB] = await Promise.all([loadDevices(), loadBlocked().catch(() => []), loadWBlocked().then((x) => { wfst = x.st; return x.list; }).catch(() => [])]);
-  const blocked = lanB.concat(wlB);
+  const [list, lanB, wlB, pcB] = await Promise.all([loadDevices(), loadBlocked().catch(() => []), loadWBlocked().then((x) => { wfst = x.st; return x.list; }).catch(() => []), pcList().catch(() => [])]);
+  const blocked = lanB.concat(wlB).concat(pcB);
   if (!alive()) return;
   const nicks = getNicks(), timers = jget('timers', {});
   const firstRun = !pref('seen', '');
@@ -1005,11 +1012,11 @@ views.wifi = async function (alive) {
 
 views.block = async function (alive) {
   await sweepTimers().catch(() => {});
-  const [lan, wl, on] = await Promise.all([loadBlocked().catch(() => []), loadWBlocked(), assocMacs().catch(() => [])]);
+  const [lan, wl, on, pcl] = await Promise.all([loadBlocked().catch(() => []), loadWBlocked(), assocMacs().catch(() => []), pcList().catch(() => [])]);
   if (!alive()) return;
   const nicks = getNicks(), timers = jget('timers', {});
   let names = {}; try { (await loadDevices()).forEach((d) => { if (d.mac) names[d.mac.toLowerCase()] = d.name || d.devType || ''; }); } catch (e) { /* optional */ }
-  const macs = Array.from(new Set(wl.list.map((x) => x.mac).concat(lan.map((x) => x.mac))));
+  const macs = Array.from(new Set(wl.list.map((x) => x.mac).concat(lan.map((x) => x.mac)).concat(pcl.map((x) => x.mac))));
   $('#sub').textContent = macs.length + ' blocked';
   const row = (m) => '<div class="row"><div class="grow"><div class="name">' + PV(nicks[m] || names[m] || 'Unknown device') + '</div><div class="sm">' + PV(m) + (timers[m] ? ' · ' + left(timers[m]) : '') + '</div></div>' +
     (on.includes(m) ? '<span class="chip" style="margin-right:8px">On Wi-Fi</span>' : '') + '<button class="b soft sm2" data-u="' + m + '">Unblock</button></div>';
@@ -1341,12 +1348,11 @@ views.tools = async function () {
     '<div id="dgwrap" hidden><div style="margin:8px 0 0"><button class="b ghost" id="dback" style="padding-left:0">‹ Back</button></div>' +
     '<div class="sec">Scan everything</div><div class="card pad"><div class="sm">Read-only. One scan of the whole router: its change log, signal per device, nearby networks and every settings page (passwords hidden). Takes about a minute. The result is copied for you. Paste it to me.</div><div style="margin-top:12px"><button class="b full" id="scanall">Scan everything</button></div><div class="sm" id="scanst" style="margin-top:10px"></div></div>' +
     '<div class="card"><div class="row tap" id="btools"><div class="grow"><div class="name">Blocking tools</div><div class="sm">Filter switches, check and fix, force block, cut internet by IP</div></div><span class="chev">›</span></div></div></div>' +
-    '<div id="mm2"><div class="sec">Router settings</div><div class="card"><div class="row tap" id="rsopen"><div class="grow"><div class="name">All router settings</div><div class="sm">Wi-Fi, network, internet, filters, firewall, system. Read only.</div></div><span class="chev">›</span></div></div><div class="sec">App</div><div class="card pad"><div class="kv"><span>UI version</span><span>' + UI_VER + '</span></div><div class="kv"><span>Update check</span><span id="uistat" style="font-weight:500;font-size:13px">' + esc(pref('uiStatus', 'not checked yet')) + '</span></div>' +
+    '<div id="mm2"><div class="sec">App</div><div class="card pad"><div class="kv"><span>UI version</span><span>' + UI_VER + '</span></div><div class="kv"><span>Update check</span><span id="uistat" style="font-weight:500;font-size:13px">' + esc(pref('uiStatus', 'not checked yet')) + '</span></div>' +
     '<div style="margin-top:12px" class="seg"><button class="b soft sm2" id="chk">Check for update</button><button class="b ghost sm2" id="rst">Reset UI</button></div></div>' +
     '<div class="card"><div class="row tap" id="dopen"><div class="grow"><div class="name">Diagnostics</div><div class="sm">Bug-testing tools</div></div><span class="chev">›</span></div></div></div>';
   const showDiag = (on) => { $('#dgwrap').hidden = !on; $('#mm1').hidden = on; $('#mm2').hidden = on; $('#view').scrollTop = 0; };
   $('#btools').onclick = () => go('blocktools');
-  $('#rsopen').onclick = () => go('settings');
   $('#scanall').onclick = fullScan;
   $('#dopen').onclick = () => showDiag(true); $('#dback').onclick = () => showDiag(false);
   const markTheme = () => document.querySelectorAll('#thm button').forEach((b) => b.classList.toggle('on', b.dataset.v === pref('theme', 'dark')));
