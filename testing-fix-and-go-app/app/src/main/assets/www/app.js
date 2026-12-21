@@ -945,12 +945,29 @@ async function markQuoteApproved(){
 
 /* ===== COMMENTS ===== */
 
+let LAST_COMMENTS = [];
+let REPLY_TO = null;
+function replyToComment(id){
+  const c = LAST_COMMENTS.find(x => x.id === id);
+  if(!c) return;
+  REPLY_TO = { id: c.id, author: c.author };
+  const bar = document.getElementById('reply-bar');
+  document.getElementById('reply-txt').textContent = 'Replying to ' + c.author + ': ' + String(c.message).slice(0, 50);
+  bar.style.display = 'flex';
+  const ta = document.getElementById('comment-input');
+  const tag = '@' + String(c.author).trim() + ' ';
+  if(ta.value.indexOf(tag) < 0) ta.value = tag + ta.value;
+  ta.focus();
+}
+function clearReply(){ REPLY_TO = null; const b = document.getElementById('reply-bar'); if(b) b.style.display = 'none'; }
+
 async function loadComments(jobId){
   const list = document.getElementById('comment-list');
   const { data, error } = await sb.from('board_comments').select('*').eq('job_id', jobId).order('created_at', { ascending: false });
   if(error){ list.innerHTML = '<div class="no-comments">Failed to load comments.</div>'; return; }
   if(!data || !data.length){ list.innerHTML = '<div class="no-comments">No comments yet.</div>'; return; }
 
+  LAST_COMMENTS = data;
   const ids = data.map(c => c.id);
   const { data: attachData } = await sb.from('comment_attachments').select('*').in('comment_id', ids);
   const byComment = {};
@@ -970,7 +987,8 @@ async function loadComments(jobId){
     return `
       <div class="comment-item">
         <div class="comment-head"><div><div class="comment-author">${escHtml(c.author)}</div><div class="comment-time">${time}</div></div>
-          ${canEdit ? `<button class="comment-edit-btn" onclick="startEditComment('${c.id}')" aria-label="Edit comment">&#9998;</button>` : ''}</div>
+          <span><button class="comment-edit-btn" onclick="replyToComment('${c.id}')" aria-label="Reply">&#8617;</button>${canEdit ? `<button class="comment-edit-btn" onclick="startEditComment('${c.id}')" aria-label="Edit comment">&#9998;</button>` : ''}</span></div>
+        ${(() => { const pc = c.reply_to ? data.find(x => x.id === c.reply_to) : null; return pc ? `<div style="font-size:0.74rem;color:var(--muted2);border-left:3px solid #93c5fd;padding:2px 8px;margin:4px 0;">&#8617; ${escHtml(pc.author)}: ${escHtml(String(pc.message).slice(0,80))}</div>` : ''; })()}
         <div class="comment-text" id="comment-text-${c.id}">${mentionHtml(c.message)}</div>
         ${photos}${docs}
       </div>`;
@@ -1038,7 +1056,8 @@ async function postComment(){
 
   const fullMessage = message || ((pendingPhoto.type||'').startsWith('image/') ? '[Photo attached]' : '[File attached]');
   const { data: newComment, error } = await sb.from('board_comments').insert([{
-    job_id: currentDetailId, author, message: fullMessage, author_user_id: CURRENT_USER.id
+    job_id: currentDetailId, author, message: fullMessage, author_user_id: CURRENT_USER.id,
+    reply_to: REPLY_TO ? REPLY_TO.id : null
   }]).select().single();
   if(error){ showToast('Failed to post: ' + error.message); return; }
 
@@ -1052,7 +1071,8 @@ async function postComment(){
     note_time: now.toTimeString().split(' ')[0].slice(0,5), text: fullMessage, author
   }]);
 
-  notifyMentions(currentDetailId, message, author);
+  // mentions, replies and push are now created by the database as soon as the comment is saved
+  clearReply();
   input.value = '';
   pendingPhoto = null;
   renderPhotoPreview();
@@ -1793,7 +1813,7 @@ function renderNotifs(){
   document.getElementById('nt-sub').textContent = unread ? unread + ' unread' : 'All caught up';
   body.innerHTML = NOTIFS.length ? NOTIFS.map(n => `
     <div class="nt-item ${n.read ? '' : 'unread'}" onclick="openNotif('${n.id}')">
-      <div class="nt-ico">${n.kind === 'mention' ? '&#128172;' : n.kind === 'quote' ? '&#128183;' : '&#128204;'}</div>
+      <div class="nt-ico">${n.kind === 'mention' ? '&#128172;' : n.kind === 'reply' ? '&#8617;' : n.kind === 'quote' ? '&#128183;' : '&#128204;'}</div>
       <div class="nt-main"><div class="nt-t">${escHtml(n.title)}</div>${n.body ? `<div class="nt-b">${escHtml(n.body)}</div>` : ''}<div class="nt-when">${timeAgo(n.created_at)}</div></div>
     </div>`).join('') : '<div class="empty-state">Nothing yet. You will see a message here when a job is assigned to you or someone mentions you.</div>';
 }
@@ -1808,7 +1828,7 @@ async function openNotif(id){
   }
   if(n.job_id && JOBS.find(j => j.id === n.job_id)){
     openDetail(n.job_id, null);
-    if(n.kind === 'mention') switchDetailTab('comments');
+    if(n.kind === 'mention' || n.kind === 'reply') switchDetailTab('comments');
     if(n.kind === 'quote' && isAdminUser()) openQuoteLinks().then(() => { const r = QL && QL.reqs.filter(x => x.status === 'submitted').sort((x, y) => String(y.submitted_at).localeCompare(String(x.submitted_at)))[0]; if(r) qlView(r.id); });
   } else if(n.job_id){ showToast('That job is no longer on the board'); }
 }
@@ -1823,8 +1843,6 @@ async function createNotifications(rows){
   if(!rows.length || !CURRENT_USER) return;
   const { error } = await sb.from('notifications').insert(rows.map(r => Object.assign({ from_name: CURRENT_USER.name }, r)));
   if(error){ console.error('notify failed:', error.message); return; }
-  // desktop / browser users who turned on pop-ups get pinged too (best effort)
-  rows.forEach(r => { sb.functions.invoke('send-push', { body: { user_id: r.user_id, title: r.title, body: r.body, job_id: r.job_id } }).catch(() => {}); });
 }
 async function notifyAssigned(job, assigneeName){
   if(!job || !assigneeName) return;
@@ -2006,13 +2024,30 @@ async function deleteTodo(id){
   await loadTodos(); renderPlan();
 }
 
+let NOTIF_CH = null;
+function startNotifRealtime(){
+  try {
+    if(!CURRENT_USER || NOTIF_CH) return;
+    NOTIF_CH = sb.channel('notifs-' + CURRENT_USER.id)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications', filter: 'user_id=eq.' + CURRENT_USER.id }, payload => {
+        const n = payload.new; if(!n) return;
+        if(!NOTIFS.find(x => x.id === n.id)) NOTIFS.unshift(n);
+        setAlertBadges(NOTIFS.filter(x => !x.read).length);
+        try { renderNotifs(); } catch(e){}
+        showToast(n.title);
+      })
+      .subscribe(status => { if(status === 'SUBSCRIBED') loadNotifs(true); });
+  } catch(e){ console.error('realtime failed:', e); }
+}
+
 async function initNotifications(){
   await loadUserDirectory();
   await loadNotifs();
+  startNotifRealtime();
   if(isAdminUser()) await loadTodos();
   renderPlan();
   if(NOTIF_TIMER) clearInterval(NOTIF_TIMER);
-  NOTIF_TIMER = setInterval(() => { if(!document.hidden) loadNotifs(true); }, 45000);
+  NOTIF_TIMER = setInterval(() => { if(!document.hidden) loadNotifs(true); }, 20000);
   document.addEventListener('visibilitychange', async () => {
     if(document.hidden) return;
     loadNotifs(true);

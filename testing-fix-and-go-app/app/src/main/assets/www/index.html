@@ -189,13 +189,14 @@
       <div id="comment-list"></div>
     </div>
   </div>
+  <div id="reply-bar" style="display:none;align-items:center;justify-content:space-between;gap:8px;font-size:0.8rem;padding:6px 10px;margin-bottom:4px;border-left:3px solid #2563eb;background:rgba(37,99,235,0.08);border-radius:6px;"><span id="reply-txt"></span><button type="button" onclick="clearReply()" style="background:none;border:none;font-size:1.1rem;">&times;</button></div>
   <div class="photo-preview" id="photo-preview" style="display:none;"></div>
   <div id="comment-compose" style="display:none;">
     <input type="file" id="camera-input" accept="image/*" capture="environment" style="display:none;" onchange="onPhotoChosen(event)">
     <button class="icon-btn" onclick="document.getElementById('camera-input').click()">📷</button>
     <input type="file" id="attach-input" accept="image/*,.pdf,.doc,.docx,application/pdf" style="display:none;" onchange="onPhotoChosen(event)">
     <button class="icon-btn" onclick="document.getElementById('attach-input').click()">📎</button>
-    <textarea id="comment-input" placeholder="Write a comment..." rows="1"></textarea>
+        <textarea id="comment-input" placeholder="Write a comment..." rows="1"></textarea>
     <button class="icon-btn send" onclick="postComment()">&#10148;</button>
   </div>
 </div>
