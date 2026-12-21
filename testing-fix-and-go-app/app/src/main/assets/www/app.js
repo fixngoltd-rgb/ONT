@@ -261,11 +261,12 @@ async function fetchAllJobs(){
     id: j.id, ref: j.ref, title: j.title, address: j.address, external_job_id: j.external_job_id,
     tenant: j.tenant, tenant_phone: j.tenant_phone,
     description: j.description, status: j.status, scheduled_at: j.scheduled_at, tech: j.tech, tech_phone: j.tech_phone,
-    assigned_to: j.assigned_to, budget: j.budget, cost_to_us: j.cost_to_us, invoiced: !!j.invoiced,
+    assigned_to: j.assigned_to, co_ids: [], budget: j.budget, cost_to_us: j.cost_to_us, invoiced: !!j.invoiced,
     quote_needed: !!j.quote_needed, quoted: !!j.quoted, category: j.category, created: j.created,
     created_at: j.created_at || j.created,
     updated_at: j.updated_at, date_completed: j.date_completed, parent_job_id: j.parent_job_id
   }));
+  await loadJobAssignees();
   renderTabs();
   renderPager();
   fetchQuoteDates();
@@ -286,8 +287,8 @@ async function fetchQuoteDates(){
 function getVisibleJobs(){
   const q = (document.getElementById('search-input').value || '').toLowerCase().trim();
   return JOBS.filter(j => {
-    if(CURRENT_USER.role !== 'admin' && (j.assigned_to||'').trim().toLowerCase() !== CURRENT_USER.name.trim().toLowerCase()) return false;
-    if(activeAssignedFilter && (j.assigned_to||'') !== activeAssignedFilter) return false;
+    if(CURRENT_USER.role !== 'admin' && !isMyJob(j)) return false;
+    if(activeAssignedFilter && (j.assigned_to||'') !== activeAssignedFilter && coNames(j).indexOf(activeAssignedFilter) < 0) return false;
     if(activeTechFilter && (j.tech||'').trim().toLowerCase() !== activeTechFilter.trim().toLowerCase()) return false;
     if(q){
       const hay = [j.ref, j.address, j.tenant, j.tenant_phone, j.tech, j.tech_phone, j.assigned_to, j.title, j.description, j.external_job_id, j.category].filter(Boolean).join(' ').toLowerCase();
@@ -324,7 +325,7 @@ async function fetchTeamAndTechnicians(){
 function countFor(kind, name){
   const jobs = getVisibleJobsIgnoringFilters();
   const n = (name||'').trim().toLowerCase();
-  return jobs.filter(j => ((kind === 'team' ? j.assigned_to : j.tech)||'').trim().toLowerCase() === n).length;
+  return jobs.filter(j => ((kind === 'team' ? j.assigned_to : j.tech)||'').trim().toLowerCase() === n || (kind === 'team' && coNames(j).some(x => x.trim().toLowerCase() === n))).length;
 }
 function getVisibleJobsIgnoringFilters(){
   const a = activeAssignedFilter, t = activeTechFilter;
@@ -706,7 +707,7 @@ function renderInfoView(j, columnKey){
     <div class="info-field"><label>Received</label><div class="val">${j.created ? formatShortDate(j.created) : '—'}</div></div>
     <div class="info-field"><label>Appointment</label><div class="val">${formatApptFull(j.scheduled_at)}</div></div>
     <div class="info-field"><label>Technician</label><div class="val">${escHtml(j.tech || '—')}${j.tech_phone ? ' · '+escHtml(j.tech_phone) : ''}</div></div>
-    <div class="info-field"><label>Assigned To</label><div class="val">${escHtml(j.assigned_to || 'Unassigned')}</div></div>
+    <div class="info-field"><label>Assigned To</label><div class="val">${escHtml(teamLabel(j))}</div></div>
     <div class="info-field"><label>Category</label><div class="val">${escHtml(j.category || '—')}</div></div>
     ${isAdmin ? `
     <div class="info-field"><label>Budget</label><div class="val">${j.budget != null ? '£'+Number(j.budget).toFixed(2) : '—'}</div></div>
@@ -752,6 +753,7 @@ function renderInfoEdit(j){
         ? `<label>Assigned To (Team)</label><select class="field-input" id="d-assigned-input">${assignedOptions}</select>`
         : `<label>Assigned To (Team)</label><div class="val">${escHtml(j.assigned_to || 'Unassigned')}</div>`}
     </div>
+    <div class="info-field" id="d-coassign-wrap"><label>Also working on this (shared job)</label><div id="d-coassign-list" style="display:flex;flex-wrap:wrap;gap:8px 16px;padding:6px 0;"></div></div>
     <div class="info-field"><label>Category</label><input class="field-input" id="d-category-input" value="${escHtml(j.category||'')}"></div>
     ${isAdmin ? `
     <div class="info-field"><label>Budget</label><input class="field-input" type="number" step="0.01" id="d-budget" value="${j.budget != null ? j.budget : ''}"></div>
@@ -759,6 +761,7 @@ function renderInfoEdit(j){
     <div class="info-field checkbox-field"><label><input type="checkbox" id="d-invoiced" ${j.invoiced?'checked':''}> Invoiced</label></div>
     ` : (lockIdentity ? `<input type="hidden" id="d-cost" value="${j.cost_to_us != null ? j.cost_to_us : ''}">` : '')}
   `;
+  renderCoAssign(j);
 }
 
 function enterEditMode(){
@@ -813,6 +816,7 @@ async function saveJobEdits(){
   const { error } = await sb.from('jobs').update(updates).eq('id', currentDetailId);
   if(error){ showToast('Failed to save: ' + error.message); return; }
   if(updates.assigned_to && updates.assigned_to !== prevAssigned && prevJob) notifyAssigned(Object.assign({}, prevJob, updates), updates.assigned_to);
+  await saveCoAssign(currentDetailId, updates.assigned_to !== undefined ? updates.assigned_to : (prevJob && prevJob.assigned_to));
 
   await autoAddTechnicianIfNew(updates.tech, updates.tech_phone);
 
@@ -1557,7 +1561,7 @@ function attachPinch(box, img){
 function renderLinkedJobs(j){
   const listEl = document.getElementById('linked-list'); if(!listEl) return;
   const isAdmin = CURRENT_USER && CURRENT_USER.role === 'admin';
-  const visibleToMe = job => isAdmin || (job.assigned_to || '').trim().toLowerCase() === (CURRENT_USER.name || '').trim().toLowerCase();
+  const visibleToMe = job => isAdmin || isMyJob(job);
   const seen = new Set([j.id]); const links = [];
   const add = (job, rel, unlinkFrom) => { if(!job || seen.has(job.id) || !visibleToMe(job)) return; seen.add(job.id); links.push({ job, rel, unlinkFrom }); };
   const parent = j.parent_job_id ? JOBS.find(x => x.id === j.parent_job_id) : null;
@@ -1649,7 +1653,7 @@ boot();
    Same Supabase tables as the desktop board (notifications, board_todos, user_directory). */
 let NOTIFS = [], USER_DIR = [], TODOS = [], NOTIF_TIMER = null, TODAY_SHOW_DONE = false, LAST_JOBS_REFRESH = Date.now();
 const isAdminUser = () => !!CURRENT_USER && CURRENT_USER.role === 'admin';
-const canSeeJob = j => isAdminUser() || (j.assigned_to || '').trim().toLowerCase() === (CURRENT_USER.name || '').trim().toLowerCase();
+const canSeeJob = j => isAdminUser() || isMyJob(j);
 
 async function loadUserDirectory(){
   const { data } = await sb.from('user_directory').select('id,name,role');
@@ -2347,4 +2351,73 @@ function qlView(id){
       <div class="ql-row"><button class="ql-btn teal" onclick="qlUsePrice('${r.id}')">Use as our cost</button><button class="ql-btn" id="ql-pdf-btn" onclick="qlViewPdf('${r.id}')">Download PDF</button></div></div>
     ${rows || '<div class="ql-note">No scope items.</div>'}`;
   document.getElementById('ql-view-screen').classList.add('open');
+}
+
+
+/* ===== SHARED JOBS: more than one person on the same job (table job_assignees) ===== */
+async function loadJobAssignees(){
+  const { data, error } = await sb.from('job_assignees').select('job_id,user_id');
+  if(error) return;
+  const map = {};
+  (data || []).forEach(r => { (map[r.job_id] = map[r.job_id] || []).push(r.user_id); });
+  JOBS.forEach(j => { j.co_ids = map[j.id] || []; });
+  if(!USER_DIR.length) await loadUserDirectory();
+}
+function isMyJob(j){
+  if(!CURRENT_USER) return false;
+  if((j.assigned_to || '').trim().toLowerCase() === (CURRENT_USER.name || '').trim().toLowerCase()) return true;
+  return (j.co_ids || []).indexOf(CURRENT_USER.id) >= 0;
+}
+function coNames(j){
+  return (j.co_ids || []).map(id => { const u = (USER_DIR || []).find(x => x.id === id); return u ? u.name : ''; }).filter(Boolean);
+}
+function teamLabel(j){
+  const co = coNames(j);
+  return (j.assigned_to || 'Unassigned') + (co.length ? ' + ' + co.join(', ') : '');
+}
+async function renderCoAssign(j){
+  const box = document.getElementById('d-coassign-list');
+  const wrap = document.getElementById('d-coassign-wrap');
+  if(!box || !wrap) return;
+  if(!USER_DIR.length) await loadUserDirectory();
+  box.dataset.job = j.id;
+  const main = (j.assigned_to || '').trim().toLowerCase();
+  const pool = USER_DIR.filter(u => u.role !== 'admin' && (u.name || '').trim().toLowerCase() !== main);
+  if(can('can_reassign_jobs')){
+    wrap.style.display = '';
+    box.innerHTML = pool.length ? pool.map(u =>
+      '<label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" value="' + u.id + '"' +
+      ((j.co_ids || []).indexOf(u.id) >= 0 ? ' checked' : '') + '> ' + escHtml(u.name) + '</label>').join('')
+      : '<span>No one else to add</span>';
+  } else {
+    const names = coNames(j);
+    wrap.style.display = names.length ? '' : 'none';
+    box.textContent = names.join(', ');
+  }
+}
+async function saveCoAssign(jobId, primaryName){
+  if(!can('can_reassign_jobs')) return;
+  const box = document.getElementById('d-coassign-list');
+  if(!box || box.dataset.job !== jobId) return;
+  const j = JOBS.find(x => x.id === jobId); if(!j) return;
+  const prim = (primaryName || '').trim().toLowerCase();
+  const want = Array.prototype.slice.call(box.querySelectorAll('input:checked')).map(i => i.value)
+    .filter(id => { const u = USER_DIR.find(x => x.id === id); return u && (u.name || '').trim().toLowerCase() !== prim; });
+  const have = j.co_ids || [];
+  const add = want.filter(id => have.indexOf(id) < 0);
+  const drop = have.filter(id => want.indexOf(id) < 0);
+  if(add.length){
+    const { error } = await sb.from('job_assignees').insert(add.map(id => ({ job_id: jobId, user_id: id })));
+    if(error){ showToast('Could not add the extra people: ' + error.message); return; }
+    await createNotifications(add.filter(id => id !== CURRENT_USER.id).map(id => ({
+      user_id: id, kind: 'assigned', job_id: jobId,
+      title: 'You were added to a job: ' + (j.ref || ''),
+      body: (j.title || '') + (j.address ? ' - ' + j.address : '')
+    })));
+  }
+  if(drop.length){
+    const { error } = await sb.from('job_assignees').delete().eq('job_id', jobId).in('user_id', drop);
+    if(error){ showToast('Could not remove people: ' + error.message); return; }
+  }
+  j.co_ids = have.filter(id => drop.indexOf(id) < 0).concat(add);
 }
