@@ -961,20 +961,61 @@ function replyToComment(id){
 }
 function clearReply(){ REPLY_TO = null; const b = document.getElementById('reply-bar'); if(b) b.style.display = 'none'; }
 
-async function loadComments(jobId){
+const CHAT_COLORS = [['#fde8e8','#b91c1c'],['#dcf5e7','#047857'],['#fef3c7','#92400e'],['#ede9fe','#6d28d9'],['#cffafe','#0e7490'],['#fce7f3','#be185d'],['#e0e7ff','#3730a3'],['#ffedd5','#c2410c']];
+function chatColor(name){
+  let h = 0; const n = String(name || '').trim().toLowerCase();
+  for(let i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) >>> 0;
+  return CHAT_COLORS[h % CHAT_COLORS.length];
+}
+const CHAT_EMOJIS = ['\u{1F44D}','\u2705','\u2764\uFE0F','\u{1F602}'];
+let LAST_REACTIONS = {};
+let CHAT_LAST_JOB = null;
+function chatDayLabel(d){
+  const a = new Date(d); a.setHours(0,0,0,0);
+  const t = new Date(); t.setHours(0,0,0,0);
+  const diff = Math.round((t - a) / 86400000);
+  if(diff === 0) return 'Today';
+  if(diff === 1) return 'Yesterday';
+  return new Date(d).toLocaleDateString('en-GB', { timeZone: UK_TZ, weekday:'short', day:'numeric', month:'short' });
+}
+async function toggleReaction(commentId, emoji){
+  if(!CURRENT_USER) return;
+  const mine = (LAST_REACTIONS[commentId] || []).some(r => r.user_id === CURRENT_USER.id && r.emoji === emoji);
+  let error;
+  if(mine){
+    ({ error } = await sb.from('comment_reactions').delete().eq('comment_id', commentId).eq('user_id', CURRENT_USER.id).eq('emoji', emoji));
+  } else {
+    ({ error } = await sb.from('comment_reactions').insert({ comment_id: commentId, user_id: CURRENT_USER.id, emoji }));
+  }
+  if(error){ showToast('Could not react: ' + error.message); return; }
+  loadComments(currentDetailId);
+}
+
+async function loadComments(jobId, toBottom){
   const list = document.getElementById('comment-list');
-  const { data, error } = await sb.from('board_comments').select('*').eq('job_id', jobId).order('created_at', { ascending: false });
+  const { data, error } = await sb.from('board_comments').select('*').eq('job_id', jobId).order('created_at', { ascending: true });
   if(error){ list.innerHTML = '<div class="no-comments">Failed to load comments.</div>'; return; }
   if(!data || !data.length){ list.innerHTML = '<div class="no-comments">No comments yet.</div>'; return; }
 
   LAST_COMMENTS = data;
   const ids = data.map(c => c.id);
-  const { data: attachData } = await sb.from('comment_attachments').select('*').in('comment_id', ids);
+  const [{ data: attachData }, { data: reactData }] = await Promise.all([
+    sb.from('comment_attachments').select('*').in('comment_id', ids),
+    sb.from('comment_reactions').select('*').in('comment_id', ids)
+  ]);
   const byComment = {};
   (attachData || []).forEach(a => { (byComment[a.comment_id] = byComment[a.comment_id] || []).push(a); });
+  LAST_REACTIONS = {};
+  (reactData || []).forEach(r => { (LAST_REACTIONS[r.comment_id] = LAST_REACTIONS[r.comment_id] || []).push(r); });
 
+  const myName = CURRENT_USER ? String(CURRENT_USER.name || '').trim().toLowerCase() : '';
+  let lastDay = '';
   list.innerHTML = data.map(c => {
-    const time = new Date(c.created_at).toLocaleString('en-GB', { timeZone: UK_TZ, day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' });
+    const dt = new Date(c.created_at);
+    const time = dt.toLocaleTimeString('en-GB', { timeZone: UK_TZ, hour:'2-digit', minute:'2-digit' });
+    const dayKey = dt.toLocaleDateString('en-GB', { timeZone: UK_TZ });
+    const dayHtml = dayKey !== lastDay ? `<div class="chat-day">${escHtml(chatDayLabel(dt))}</div>` : '';
+    lastDay = dayKey;
     let attachments = byComment[c.id] || [];
     if(c.file_url && !attachments.length) attachments = [{ file_url: c.file_url, file_name: c.file_name }];
     const photos = attachments.filter(a => /\.(jpe?g|png|webp|gif)$/i.test(a.file_name||'')).map(a =>
@@ -984,16 +1025,35 @@ async function loadComments(jobId){
       `<div class="comment-doc" onclick="openViewer('${escHtml(a.file_url)}','${escHtml(a.file_name||'')}','application/pdf')">&#128196; ${escHtml(a.file_name)} <span>tap to open</span></div>`
     ).join('');
     const canEdit = CURRENT_USER && (CURRENT_USER.role === 'admin' || c.author_user_id === CURRENT_USER.id);
-    return `
-      <div class="comment-item">
-        <div class="comment-head"><div><div class="comment-author">${escHtml(c.author)}</div><div class="comment-time">${time}</div></div>
-          <span><button class="comment-edit-btn" onclick="replyToComment('${c.id}')" aria-label="Reply">&#8617;</button>${canEdit ? `<button class="comment-edit-btn" onclick="startEditComment('${c.id}')" aria-label="Edit comment">&#9998;</button>` : ''}</span></div>
-        ${(() => { const pc = c.reply_to ? data.find(x => x.id === c.reply_to) : null; return pc ? `<div style="font-size:0.74rem;color:var(--muted2);border-left:3px solid #93c5fd;padding:2px 8px;margin:4px 0;">&#8617; ${escHtml(pc.author)}: ${escHtml(String(pc.message).slice(0,80))}</div>` : ''; })()}
-        <div class="comment-text" id="comment-text-${c.id}">${mentionHtml(c.message)}</div>
-        ${photos}${docs}
+    const isMe = CURRENT_USER && (c.author_user_id ? c.author_user_id === CURRENT_USER.id : String(c.author || '').trim().toLowerCase() === myName);
+    const col = chatColor(c.author);
+    const pc = c.reply_to ? data.find(x => x.id === c.reply_to) : null;
+    const reacts = LAST_REACTIONS[c.id] || [];
+    const chips = CHAT_EMOJIS.map(e => {
+      const rs = reacts.filter(r => r.emoji === e);
+      if(!rs.length) return '';
+      const mine = CURRENT_USER && rs.some(r => r.user_id === CURRENT_USER.id);
+      return `<button class="chat-react${mine ? ' mine' : ''}" onclick="toggleReaction('${c.id}','${e}')">${e} ${rs.length}</button>`;
+    }).join('');
+    const quick = CHAT_EMOJIS.map(e => `<button class="comment-edit-btn" onclick="toggleReaction('${c.id}','${e}')" aria-label="React">${e}</button>`).join('');
+    return `${dayHtml}
+      <div class="chat-row ${isMe ? 'me' : 'other'}">
+        <div class="chat-bubble" style="--cb:${isMe ? '#d6e4ff' : col[0]};--cf:${col[1]}">
+          ${isMe ? '' : `<div class="chat-name">${escHtml(c.author)}</div>`}
+          ${pc ? `<div class="chat-quote">&#8617; ${escHtml(pc.author)}: ${escHtml(String(pc.message).slice(0,80))}</div>` : ''}
+          <div class="comment-text" id="comment-text-${c.id}">${mentionHtml(c.message)}</div>
+          ${photos}${docs}
+          <div class="chat-time">${time}</div>
+        </div>
+        ${chips ? `<div class="chat-reacts">${chips}</div>` : ''}
+        <div class="chat-actions">${quick}<button class="comment-edit-btn" onclick="replyToComment('${c.id}')" aria-label="Reply">&#8617;</button>${canEdit ? `<button class="comment-edit-btn" onclick="startEditComment('${c.id}')" aria-label="Edit comment">&#9998;</button>` : ''}</div>
       </div>`;
   }).join('');
-  list.scrollTop = 0;
+  if(toBottom || CHAT_LAST_JOB !== jobId){
+    CHAT_LAST_JOB = jobId;
+    const last = list.lastElementChild;
+    if(last) setTimeout(() => last.scrollIntoView({ block:'nearest' }), 30);
+  }
 }
 
 function startEditComment(id){
@@ -1076,7 +1136,7 @@ async function postComment(){
   input.value = '';
   pendingPhoto = null;
   renderPhotoPreview();
-  loadComments(currentDetailId);
+  loadComments(currentDetailId, true);
 }
 
 /* ===== ACTION DESK (admin) =====
