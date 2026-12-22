@@ -1813,7 +1813,7 @@ function renderNotifs(){
   document.getElementById('nt-sub').textContent = unread ? unread + ' unread' : 'All caught up';
   body.innerHTML = NOTIFS.length ? NOTIFS.map(n => `
     <div class="nt-item ${n.read ? '' : 'unread'}" onclick="openNotif('${n.id}')">
-      <div class="nt-ico">${n.kind === 'mention' ? '&#128172;' : n.kind === 'reply' ? '&#8617;' : n.kind === 'quote' ? '&#128183;' : '&#128204;'}</div>
+      <div class="nt-ico">${(n.kind === 'mention' || n.kind === 'comment') ? '&#128172;' : n.kind === 'reply' ? '&#8617;' : n.kind === 'quote' ? '&#128183;' : '&#128204;'}</div>
       <div class="nt-main"><div class="nt-t">${escHtml(n.title)}</div>${n.body ? `<div class="nt-b">${escHtml(n.body)}</div>` : ''}<div class="nt-when">${timeAgo(n.created_at)}</div></div>
     </div>`).join('') : '<div class="empty-state">Nothing yet. You will see a message here when a job is assigned to you or someone mentions you.</div>';
 }
@@ -1828,7 +1828,7 @@ async function openNotif(id){
   }
   if(n.job_id && JOBS.find(j => j.id === n.job_id)){
     openDetail(n.job_id, null);
-    if(n.kind === 'mention' || n.kind === 'reply') switchDetailTab('comments');
+    if(n.kind === 'mention' || n.kind === 'reply' || n.kind === 'comment') switchDetailTab('comments');
     if(n.kind === 'quote' && isAdminUser()) openQuoteLinks().then(() => { const r = QL && QL.reqs.filter(x => x.status === 'submitted').sort((x, y) => String(y.submitted_at).localeCompare(String(x.submitted_at)))[0]; if(r) qlView(r.id); });
   } else if(n.job_id){ showToast('That job is no longer on the board'); }
 }
