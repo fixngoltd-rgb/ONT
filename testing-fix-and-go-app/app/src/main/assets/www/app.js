@@ -1009,12 +1009,13 @@ async function loadComments(jobId, toBottom){
   (reactData || []).forEach(r => { (LAST_REACTIONS[r.comment_id] = LAST_REACTIONS[r.comment_id] || []).push(r); });
 
   const myName = CURRENT_USER ? String(CURRENT_USER.name || '').trim().toLowerCase() : '';
-  let lastDay = '';
+  let lastDay = '', prev = null;
   list.innerHTML = data.map(c => {
     const dt = new Date(c.created_at);
     const time = dt.toLocaleTimeString('en-GB', { timeZone: UK_TZ, hour:'2-digit', minute:'2-digit' });
     const dayKey = dt.toLocaleDateString('en-GB', { timeZone: UK_TZ });
-    const dayHtml = dayKey !== lastDay ? `<div class="chat-day">${escHtml(chatDayLabel(dt))}</div>` : '';
+    const newDay = dayKey !== lastDay;
+    const dayHtml = newDay ? `<div class="chat-day">${escHtml(chatDayLabel(dt))}</div>` : '';
     lastDay = dayKey;
     let attachments = byComment[c.id] || [];
     if(c.file_url && !attachments.length) attachments = [{ file_url: c.file_url, file_name: c.file_name }];
@@ -1027,6 +1028,10 @@ async function loadComments(jobId, toBottom){
     const canEdit = CURRENT_USER && (CURRENT_USER.role === 'admin' || c.author_user_id === CURRENT_USER.id);
     const isMe = CURRENT_USER && (c.author_user_id ? c.author_user_id === CURRENT_USER.id : String(c.author || '').trim().toLowerCase() === myName);
     const col = chatColor(c.author);
+    const sameAuthor = prev && String(prev.author || '').trim().toLowerCase() === String(c.author || '').trim().toLowerCase();
+    const cont = !newDay && sameAuthor && !c.reply_to && (dt - new Date(prev.created_at)) < 5 * 60000;
+    prev = c;
+    const initials = String(c.author || '?').trim().split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
     const pc = c.reply_to ? data.find(x => x.id === c.reply_to) : null;
     const reacts = LAST_REACTIONS[c.id] || [];
     const chips = CHAT_EMOJIS.map(e => {
@@ -1036,17 +1041,21 @@ async function loadComments(jobId, toBottom){
       return `<button class="chat-react${mine ? ' mine' : ''}" onclick="toggleReaction('${c.id}','${e}')">${e} ${rs.length}</button>`;
     }).join('');
     const quick = CHAT_EMOJIS.map(e => `<button class="comment-edit-btn" onclick="toggleReaction('${c.id}','${e}')" aria-label="React">${e}</button>`).join('');
+    const head = cont ? '' : `<div class="chat-head">${isMe ? '' : `<b>${escHtml(c.author)}</b>`}${time}</div>`;
+    const avatar = isMe ? '' : `<div class="chat-av${cont ? ' ghost' : ''}" style="--cb:${col[0]};--cf:${col[1]}" aria-hidden="true">${escHtml(initials)}</div>`;
     return `${dayHtml}
-      <div class="chat-row ${isMe ? 'me' : 'other'}">
-        <div class="chat-bubble" style="--cb:${isMe ? '#d6e4ff' : col[0]};--cf:${col[1]}">
-          ${isMe ? '' : `<div class="chat-name">${escHtml(c.author)}</div>`}
-          ${pc ? `<div class="chat-quote">&#8617; ${escHtml(pc.author)}: ${escHtml(String(pc.message).slice(0,80))}</div>` : ''}
-          <div class="comment-text" id="comment-text-${c.id}">${mentionHtml(c.message)}</div>
-          ${photos}${docs}
-          <div class="chat-time">${time}</div>
+      <div class="chat-row ${isMe ? 'me' : 'other'}${cont ? ' cont' : ''}">
+        ${avatar}
+        <div class="chat-col">
+          ${head}
+          <div class="chat-bubble">
+            ${pc ? `<div class="chat-quote">&#8617; ${escHtml(pc.author)}: ${escHtml(String(pc.message).slice(0,80))}</div>` : ''}
+            <div class="comment-text" id="comment-text-${c.id}">${mentionHtml(c.message)}</div>
+            ${photos}${docs}
+          </div>
+          ${chips ? `<div class="chat-reacts">${chips}</div>` : ''}
+          <div class="chat-actions">${quick}<button class="comment-edit-btn" onclick="replyToComment('${c.id}')" aria-label="Reply">&#8617;</button>${canEdit ? `<button class="comment-edit-btn" onclick="startEditComment('${c.id}')" aria-label="Edit comment">&#9998;</button>` : ''}</div>
         </div>
-        ${chips ? `<div class="chat-reacts">${chips}</div>` : ''}
-        <div class="chat-actions">${quick}<button class="comment-edit-btn" onclick="replyToComment('${c.id}')" aria-label="Reply">&#8617;</button>${canEdit ? `<button class="comment-edit-btn" onclick="startEditComment('${c.id}')" aria-label="Edit comment">&#9998;</button>` : ''}</div>
       </div>`;
   }).join('');
   if(toBottom || CHAT_LAST_JOB !== jobId){
@@ -2085,6 +2094,28 @@ async function deleteTodo(id){
 }
 
 let NOTIF_CH = null;
+let AUDIO_CTX = null;
+function playChime(){
+  try {
+    if(localStorage.getItem('notif-sound') === 'off') return;
+    const AC = window.AudioContext || window.webkitAudioContext; if(!AC) return;
+    if(!AUDIO_CTX) AUDIO_CTX = new AC();
+    if(AUDIO_CTX.state === 'suspended') AUDIO_CTX.resume();
+    const t0 = AUDIO_CTX.currentTime;
+    [[880, 0], [1318.5, 0.14]].forEach(([f, d]) => {
+      const o = AUDIO_CTX.createOscillator(), g = AUDIO_CTX.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t0 + d);
+      g.gain.exponentialRampToValueAtTime(0.25, t0 + d + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + d + 0.35);
+      o.connect(g); g.connect(AUDIO_CTX.destination);
+      o.start(t0 + d); o.stop(t0 + d + 0.4);
+    });
+  } catch(e){}
+}
+['click','touchstart'].forEach(ev => document.addEventListener(ev, () => {
+  try { const AC = window.AudioContext || window.webkitAudioContext; if(AC && !AUDIO_CTX) AUDIO_CTX = new AC(); if(AUDIO_CTX && AUDIO_CTX.state === 'suspended') AUDIO_CTX.resume(); } catch(e){}
+}, { once: true, passive: true }));
 function startNotifRealtime(){
   try {
     if(!CURRENT_USER || NOTIF_CH) return;
@@ -2094,6 +2125,7 @@ function startNotifRealtime(){
         if(!NOTIFS.find(x => x.id === n.id)) NOTIFS.unshift(n);
         setAlertBadges(NOTIFS.filter(x => !x.read).length);
         try { renderNotifs(); } catch(e){}
+        playChime();
         showToast(n.title);
       })
       .subscribe(status => { if(status === 'SUBSCRIBED') loadNotifs(true); });
