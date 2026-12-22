@@ -680,3 +680,6 @@ html[data-theme="dark"] .chat-av { background:color-mix(in srgb, var(--cf,#64748
 html[data-theme="dark"] .chat-quote { color:#9aa5b1; border-left-color:#64748b; }
 html[data-theme="dark"] .chat-react { background:#1a2028; }
 html[data-theme="dark"] .chat-react.mine { background:#1e2d4d; color:#dbeafe; border-color:#3b5b9a; }
+
+.add-tenant-btn { background:none; border:1px dashed var(--border); color:var(--muted2); border-radius:8px; padding:7px 14px; font-size:0.85rem; font-weight:600; margin:2px 0 14px; font-family:inherit; }
+.et-remove { background:none; border:none; color:#dc2626; font-size:1.5rem; line-height:1; padding:0 8px; }

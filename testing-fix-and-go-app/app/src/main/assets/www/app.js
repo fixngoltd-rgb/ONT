@@ -259,7 +259,7 @@ async function fetchAllJobs(){
   if(error){ showToast('Failed to load jobs'); return; }
   JOBS = (data || []).map(j => ({
     id: j.id, ref: j.ref, title: j.title, address: j.address, external_job_id: j.external_job_id,
-    tenant: j.tenant, tenant_phone: j.tenant_phone,
+    tenant: j.tenant, tenant_phone: j.tenant_phone, extra_tenants: Array.isArray(j.extra_tenants) ? j.extra_tenants : [],
     description: j.description, status: j.status, scheduled_at: j.scheduled_at, tech: j.tech, tech_phone: j.tech_phone,
     assigned_to: j.assigned_to, co_ids: [], budget: j.budget, cost_to_us: j.cost_to_us, invoiced: !!j.invoiced,
     quote_needed: !!j.quote_needed, quoted: !!j.quoted, category: j.category, created: j.created,
@@ -291,7 +291,7 @@ function getVisibleJobs(){
     if(activeAssignedFilter && (j.assigned_to||'') !== activeAssignedFilter && coNames(j).indexOf(activeAssignedFilter) < 0) return false;
     if(activeTechFilter && (j.tech||'').trim().toLowerCase() !== activeTechFilter.trim().toLowerCase()) return false;
     if(q){
-      const hay = [j.ref, j.address, j.tenant, j.tenant_phone, j.tech, j.tech_phone, j.assigned_to, j.title, j.description, j.external_job_id, j.category].filter(Boolean).join(' ').toLowerCase();
+      const hay = [j.ref, j.address, j.tenant, j.tenant_phone, (j.extra_tenants || []).map(t => (t.name || '') + ' ' + (t.phone || '')).join(' '), j.tech, j.tech_phone, j.assigned_to, j.title, j.description, j.external_job_id, j.category].filter(Boolean).join(' ').toLowerCase();
       if(!hay.includes(q)) return false;
     }
     return true;
@@ -413,12 +413,31 @@ function clearFilters(){
   applyFilters();
 }
 
+/* ---- extra tenants (the "+ Add tenant" rows) ---- */
+function extraTenantRowHtml(name, phone){
+  return '<div class="extra-tenant-row"><div class="info-field"><label>Tenant</label><input class="field-input et-name" placeholder="Tenant name" value="' + escHtml(name || '') + '"></div>'
+    + '<div class="info-field"><label>Tenant Phone</label><div style="display:flex;gap:6px;"><input class="field-input et-phone" placeholder="Tenant phone" value="' + escHtml(phone || '') + '"><button type="button" class="et-remove" onclick="this.closest(\'.extra-tenant-row\').remove()">&times;</button></div></div></div>';
+}
+function addExtraTenantRow(boxId){
+  const box = document.getElementById(boxId); if(!box) return;
+  box.insertAdjacentHTML('beforeend', extraTenantRowHtml('', ''));
+  const r = box.querySelectorAll('.et-name'); if(r.length) r[r.length - 1].focus();
+}
+function readExtraTenants(boxId){
+  const box = document.getElementById(boxId); if(!box) return [];
+  return [...box.querySelectorAll('.extra-tenant-row')].map(r => ({
+    name: r.querySelector('.et-name').value.trim(),
+    phone: r.querySelector('.et-phone').value.trim() || null
+  })).filter(t => t.name || t.phone);
+}
+
 /* ===== NEW JOB ===== */
 
 function openNewJobScreen(){
   ['nj-title','nj-address','nj-ticket-id','nj-tenant','nj-tenant-phone','nj-description','nj-category'].forEach(id => {
     document.getElementById(id).value = '';
   });
+  document.getElementById('nj-extra-tenants').innerHTML = '';
   document.getElementById('nj-status').value = 'active';
   document.getElementById('nj-quote-needed').checked = false;
   document.getElementById('newjob-screen').classList.add('open');
@@ -447,6 +466,7 @@ async function submitNewJob(){
     external_job_id: document.getElementById('nj-ticket-id').value.trim() || null,
     tenant: document.getElementById('nj-tenant').value.trim() || 'Not provided',
     tenant_phone: document.getElementById('nj-tenant-phone').value.trim() || null,
+    extra_tenants: readExtraTenants('nj-extra-tenants'),
     description: document.getElementById('nj-description').value.trim() || null,
     status: document.getElementById('nj-status').value,
     priority: 'normal',
@@ -689,6 +709,7 @@ function renderInfoView(j, columnKey){
   document.getElementById('panel-info').innerHTML = `
     <div class="call-row">
       <a class="call-btn ${tenantCall?'':'disabled'}" href="${tenantCall||'javascript:void(0)'}">&#128222; Tenant${j.tenant ? ' - '+escHtml(j.tenant) : ''}</a>
+      ${(j.extra_tenants || []).filter(t => telLink(t.phone)).map(t => `<a class="call-btn" href="${telLink(t.phone)}">&#128222; Tenant${t.name ? ' - '+escHtml(t.name) : ''}</a>`).join('')}
       <a class="call-btn ${techCall?'':'disabled'}" href="${techCall||'javascript:void(0)'}">&#128222; Tech${j.tech ? ' - '+escHtml(j.tech) : ''}</a>
     </div>
     ${actionBoxHtml}
@@ -698,7 +719,7 @@ function renderInfoView(j, columnKey){
     <div class="info-field"><label>Status</label><div class="val"><span class="status-pill status-${j.status}">${escHtml(j.status)}</span></div></div>
     <div class="info-field"><label>Address</label><div class="val">${escHtml(j.address || '—')}</div></div>
     <div class="info-field"><label>Ticket ID</label><div class="val">${escHtml(j.external_job_id || '—')}</div></div>
-    <div class="info-field"><label>Tenant</label><div class="val">${escHtml(j.tenant || '—')}${j.tenant_phone ? ' · '+escHtml(j.tenant_phone) : ''}</div></div>
+    <div class="info-field"><label>Tenant</label><div class="val">${escHtml(j.tenant || '—')}${j.tenant_phone ? ' · '+escHtml(j.tenant_phone) : ''}${(j.extra_tenants || []).map(t => '<br>'+escHtml(t.name || '')+(t.phone ? ' · '+escHtml(t.phone) : '')).join('')}</div></div>
     <div class="info-field"><label>Description</label><div class="val">${escHtml(j.description || '—')}</div></div>
     <div class="info-field"><label>Photos &amp; Files <span id="pf-count"></span></label>
       <div id="pf-grid" class="pf-grid"><div class="pf-none">Loading...</div></div>
@@ -738,6 +759,8 @@ function renderInfoEdit(j){
     <div class="info-field"><label>Ticket ID</label><input class="field-input" id="d-ticket-id-input" value="${escHtml(j.external_job_id||'')}" ${lockIdentity?'readonly':''}></div>
     <div class="info-field"><label>Tenant</label><input class="field-input" id="d-tenant-input" value="${escHtml(j.tenant||'')}"></div>
     <div class="info-field"><label>Tenant Phone</label><input class="field-input" id="d-tenant-phone-input" value="${escHtml(j.tenant_phone||'')}"></div>
+    <div id="d-extra-tenants">${(j.extra_tenants || []).map(t => extraTenantRowHtml(t.name, t.phone)).join('')}</div>
+    <button type="button" class="add-tenant-btn" onclick="addExtraTenantRow('d-extra-tenants')">+ Add tenant</button>
     <div class="info-field"><label>Description</label><textarea class="field-input" id="d-desc-input" rows="4">${escHtml(j.description||'')}</textarea></div>
     <div class="info-field"><label>Status</label>
       <select class="field-input" id="d-status-input">
@@ -797,6 +820,7 @@ async function saveJobEdits(){
     external_job_id: document.getElementById('d-ticket-id-input').value.trim() || null,
     tenant: document.getElementById('d-tenant-input').value.trim() || null,
     tenant_phone: document.getElementById('d-tenant-phone-input').value.trim() || null,
+    extra_tenants: readExtraTenants('d-extra-tenants'),
     description: document.getElementById('d-desc-input').value.trim() || null,
     status: document.getElementById('d-status-input').value,
     scheduled_at: ukToIso(scheduledVal, (document.getElementById('d-scheduled-time-input') || {}).value || ''),
