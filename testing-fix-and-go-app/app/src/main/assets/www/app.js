@@ -994,6 +994,7 @@ function chatColor(name){
 const CHAT_EMOJIS = ['\u{1F44D}','\u2705','\u2764\uFE0F','\u{1F602}'];
 let LAST_REACTIONS = {};
 let CHAT_LAST_JOB = null;
+let PENDING_COMMENT_FOCUS = null;
 function chatDayLabel(d){
   const a = new Date(d); a.setHours(0,0,0,0);
   const t = new Date(); t.setHours(0,0,0,0);
@@ -1017,7 +1018,7 @@ async function toggleReaction(commentId, emoji){
 
 async function loadComments(jobId, toBottom){
   const list = document.getElementById('comment-list');
-  const { data, error } = await sb.from('board_comments').select('*').eq('job_id', jobId).order('created_at', { ascending: true });
+  const { data, error } = await sb.from('board_comments').select('*').eq('job_id', jobId).order('created_at', { ascending: false });
   if(error){ list.innerHTML = '<div class="no-comments">Failed to load comments.</div>'; return; }
   if(!data || !data.length){ list.innerHTML = '<div class="no-comments">No comments yet.</div>'; return; }
 
@@ -1068,7 +1069,7 @@ async function loadComments(jobId, toBottom){
     const head = cont ? '' : `<div class="chat-head">${isMe ? '' : `<b>${escHtml(c.author)}</b>`}${time}</div>`;
     const avatar = isMe ? '' : `<div class="chat-av${cont ? ' ghost' : ''}" style="--cb:${col[0]};--cf:${col[1]}" aria-hidden="true">${escHtml(initials)}</div>`;
     return `${dayHtml}
-      <div class="chat-row ${isMe ? 'me' : 'other'}${cont ? ' cont' : ''}">
+      <div class="chat-row ${isMe ? 'me' : 'other'}${cont ? ' cont' : ''}" id="comment-${c.id}">
         ${avatar}
         <div class="chat-col">
           ${head}
@@ -1082,10 +1083,13 @@ async function loadComments(jobId, toBottom){
         </div>
       </div>`;
   }).join('');
-  if(toBottom || CHAT_LAST_JOB !== jobId){
-    CHAT_LAST_JOB = jobId;
-    const last = list.lastElementChild;
-    if(last) setTimeout(() => last.scrollIntoView({ block:'nearest' }), 30);
+  CHAT_LAST_JOB = jobId;
+  if(PENDING_COMMENT_FOCUS){
+    const el = document.getElementById('comment-' + PENDING_COMMENT_FOCUS);
+    PENDING_COMMENT_FOCUS = null;
+    if(el){ setTimeout(() => { el.scrollIntoView({ block:'center', behavior:'smooth' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 2600); }, 80); }
+  } else {
+    const body = document.getElementById('detail-body'); if(body) body.scrollTop = 0;
   }
 }
 
@@ -1920,6 +1924,7 @@ async function openNotif(id){
     renderNotifs();
   }
   if(n.job_id && JOBS.find(j => j.id === n.job_id)){
+    if(n.comment_id) PENDING_COMMENT_FOCUS = n.comment_id;
     openDetail(n.job_id, null);
     if(n.kind === 'mention' || n.kind === 'reply' || n.kind === 'comment') switchDetailTab('comments');
     if(n.kind === 'quote' && isAdminUser()) openQuoteLinks().then(() => { const r = QL && QL.reqs.filter(x => x.status === 'submitted').sort((x, y) => String(y.submitted_at).localeCompare(String(x.submitted_at)))[0]; if(r) qlView(r.id); });
