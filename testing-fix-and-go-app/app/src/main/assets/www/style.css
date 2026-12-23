@@ -672,7 +672,10 @@ html[data-theme="dark"] .pa-row button { color: #fff; }
 .chat-reacts { display:flex; flex-wrap:wrap; gap:4px; margin-top:4px; }
 .chat-react { border:1px solid var(--border); background:white; color:inherit; border-radius:999px; padding:1px 8px; font-size:0.78rem; }
 .chat-react.mine { background:#e3edfd; border-color:#93c5fd; color:#1e3a8a; }
-.chat-actions { display:flex; align-items:center; margin-top:2px; }
+.chat-actions { display:none; align-items:center; margin-top:2px; }
+.chat-row.open .chat-actions { display:flex; }
+@media (hover:hover){ .chat-row:hover .chat-actions { display:flex; } }
+.chat-bubble { cursor:pointer; }
 .chat-actions .comment-edit-btn { font-size:0.9rem; padding:2px 6px; }
 html[data-theme="dark"] .chat-bubble { background:#1f2733; color:#e6e9ee; }
 html[data-theme="dark"] .chat-row.me .chat-bubble { background:#1e2d4d; }

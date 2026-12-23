@@ -1003,6 +1003,13 @@ function chatDayLabel(d){
   if(diff === 1) return 'Yesterday';
   return new Date(d).toLocaleDateString('en-GB', { timeZone: UK_TZ, weekday:'short', day:'numeric', month:'short' });
 }
+function toggleChatActions(id){
+  const row = document.getElementById('comment-' + id);
+  if(!row) return;
+  const was = row.classList.contains('open');
+  document.querySelectorAll('.chat-row.open').forEach(r => r.classList.remove('open'));
+  if(!was) row.classList.add('open');
+}
 async function toggleReaction(commentId, emoji){
   if(!CURRENT_USER) return;
   const mine = (LAST_REACTIONS[commentId] || []).some(r => r.user_id === CURRENT_USER.id && r.emoji === emoji);
@@ -1073,7 +1080,7 @@ async function loadComments(jobId, toBottom){
         ${avatar}
         <div class="chat-col">
           ${head}
-          <div class="chat-bubble">
+          <div class="chat-bubble" onclick="toggleChatActions('${c.id}')">
             ${pc ? `<div class="chat-quote">&#8617; ${escHtml(pc.author)}: ${escHtml(String(pc.message).slice(0,80))}</div>` : ''}
             <div class="comment-text" id="comment-text-${c.id}">${mentionHtml(c.message)}</div>
             ${photos}${docs}
